@@ -1,0 +1,28 @@
+
+# macOS
+.DS_Store
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.mobileprovision
+
+# Node.js
+node_modules/
+dist/
+coverage/
+*.log
+
+# Swift / Xcode
+DerivedData/
+.build/
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+*.ipa
+
+# IDE
+.vscode/settings.json
