@@ -11,6 +11,7 @@
 *.mobileprovision
 
 # Node.js
+/.tools/
 node_modules/
 dist/
 coverage/
