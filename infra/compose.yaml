@@ -1,0 +1,21 @@
+name: factcheck-live
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: factcheck
+      POSTGRES_USER: factcheck
+      POSTGRES_PASSWORD: factcheck-local
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "factcheck", "-d", "factcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+volumes:
+  postgres-data:
