@@ -1,0 +1,171 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		FAC100000000000000000001 /* FactCheckLiveApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000003 /* FactCheckLiveApp.swift */; };
+		FAC100000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000004 /* ContentView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		FAC100000000000000000003 /* FactCheckLiveApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FactCheckLiveApp.swift; sourceTree = "<group>"; };
+		FAC100000000000000000004 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		FAC100000000000000000005 /* FactCheckLive.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FactCheckLive.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FAC100000000000000000015 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FAC100000000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FAC100000000000000000007 = {
+			isa = PBXGroup;
+			children = (
+				FAC100000000000000000008 /* FactCheckLive */,
+				FAC100000000000000000015 /* App.xcconfig */,
+				FAC100000000000000000009 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		FAC100000000000000000008 /* FactCheckLive */ = {
+			isa = PBXGroup;
+			children = (
+				FAC100000000000000000003 /* FactCheckLiveApp.swift */,
+				FAC100000000000000000004 /* ContentView.swift */,
+			);
+			path = FactCheckLive;
+			sourceTree = "<group>";
+		};
+		FAC100000000000000000009 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				FAC100000000000000000005 /* FactCheckLive.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		FAC10000000000000000000A /* FactCheckLive */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FAC100000000000000000010 /* Build configuration list for PBXNativeTarget "FactCheckLive" */;
+			buildPhases = (
+				FAC10000000000000000000D /* Sources */,
+				FAC100000000000000000006 /* Frameworks */,
+				FAC10000000000000000000C /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = FactCheckLive;
+			productName = FactCheckLive;
+			productReference = FAC100000000000000000005 /* FactCheckLive.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		FAC10000000000000000000B /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+			};
+			buildConfigurationList = FAC10000000000000000000F /* Build configuration list for PBXProject "FactCheckLive" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = FAC100000000000000000007;
+			productRefGroup = FAC100000000000000000009 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				FAC10000000000000000000A /* FactCheckLive */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FAC10000000000000000000C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		FAC10000000000000000000D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FAC100000000000000000001 /* FactCheckLiveApp.swift in Sources */,
+				FAC100000000000000000002 /* ContentView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		FAC100000000000000000011 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FAC100000000000000000015 /* App.xcconfig */;
+			buildSettings = {
+				ENABLE_TESTABILITY = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		FAC100000000000000000012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FAC100000000000000000015 /* App.xcconfig */;
+			buildSettings = {
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		FAC100000000000000000013 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {};
+			name = Debug;
+		};
+		FAC100000000000000000014 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FAC10000000000000000000F /* Build configuration list for PBXProject "FactCheckLive" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FAC100000000000000000013 /* Debug */,
+				FAC100000000000000000014 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FAC100000000000000000010 /* Build configuration list for PBXNativeTarget "FactCheckLive" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FAC100000000000000000011 /* Debug */,
+				FAC100000000000000000012 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = FAC10000000000000000000B /* Project object */;
+}
