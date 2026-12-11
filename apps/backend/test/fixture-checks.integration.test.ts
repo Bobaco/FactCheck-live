@@ -1,10 +1,11 @@
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
+import { Logger } from '@nestjs/common';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { escapeIdentifier, Pool } from 'pg';
 import { PgBoss } from 'pg-boss';
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { FIXTURE_QUEUE } from '../src/fixture-checks/fixture-checks.service.js';
 
@@ -23,6 +24,10 @@ describe.skipIf(!serverUrl)('queued fixture checks against PostgreSQL', () => {
     app = await NestFactory.create(AppModule.withFixtureChecks(connectionString), { logger: false });
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
+    const missingCheck = endpoint(randomUUID());
+    await vi.waitFor(async () => {
+      expect((await fetch(missingCheck)).status).toBe(404);
+    }, { timeout: 8_000 });
   }
 
   const endpoint = (id: string) => new URL(`/fixtures/checks/${id}`, baseUrl);
@@ -142,4 +147,64 @@ describe.skipIf(!serverUrl)('queued fixture checks against PostgreSQL', () => {
       await control.end();
     }
   }, 25_000);
+
+  test('keeps health available when fixture startup fails', async () => {
+    const unavailableDatabase = new URL(connectionString);
+    unavailableDatabase.pathname = `/missing_${randomUUID().replaceAll('-', '')}`;
+    const errorLog = vi.spyOn(Logger.prototype, 'error');
+    let degradedApp: INestApplication | undefined;
+
+    try {
+      degradedApp = await NestFactory.create(
+        AppModule.withFixtureChecks(unavailableDatabase.href),
+        { logger: false },
+      );
+      await degradedApp.listen(0, '127.0.0.1');
+      const degradedUrl = await degradedApp.getUrl();
+      await expect.poll(() => errorLog.mock.calls.some(
+        ([message]) => typeof message === 'string' && message.startsWith('Fixture startup failed'),
+      )).toBe(true);
+
+      const health = await fetch(new URL('/health', degradedUrl));
+      expect(health.status).toBe(200);
+      expect(await health.json()).toEqual({ status: 'ok' });
+
+      const checkUrl = new URL(`/fixtures/checks/${randomUUID()}`, degradedUrl);
+      expect((await fetch(checkUrl)).status).toBe(503);
+      expect((await fetch(checkUrl, { method: 'PUT' })).status).toBe(503);
+    } finally {
+      errorLog.mockRestore();
+      await degradedApp?.close();
+    }
+  });
+
+  test('admits only one concurrent check when one storage slot remains', async () => {
+    const control = new Pool({ connectionString });
+    try {
+      await control.query(`
+        INSERT INTO fixture_checks (id, transcript)
+        SELECT gen_random_uuid(), 'Test fixture'
+        FROM generate_series(1, (99 - (SELECT count(*) FROM fixture_checks))::integer)
+      `);
+
+      const ids = [randomUUID(), randomUUID()];
+      const responses = await Promise.all(ids.map(async (id) => ({
+        id,
+        status: (await fetch(endpoint(id), { method: 'PUT' })).status,
+      })));
+
+      expect(responses.map(({ status }) => status).sort()).toEqual([200, 429]);
+      for (const { id, status } of responses) {
+        const accepted = status === 200;
+        expect(await queue?.findJobs(FIXTURE_QUEUE, { id })).toHaveLength(accepted ? 1 : 0);
+        expect((await fetch(endpoint(id))).status).toBe(accepted ? 200 : 404);
+        expect((await fetch(endpoint(id), { method: 'PUT' })).status).toBe(status);
+      }
+
+      const { rows } = await control.query('SELECT count(*)::integer AS total FROM fixture_checks');
+      expect(rows).toEqual([{ total: 100 }]);
+    } finally {
+      await control.end();
+    }
+  });
 });
