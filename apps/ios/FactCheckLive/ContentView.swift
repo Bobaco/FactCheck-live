@@ -5,6 +5,7 @@ struct ContentView: View {
     @State private var microphone = MicrophoneCapture()
 #if DEBUG
     @AppStorage("fixtureBackendAddress") private var backendAddress = "http://localhost:3000"
+    @State private var audioToken = ""
     @State private var viewModel = FixtureCheckViewModel()
     @State private var runID: UUID?
 #endif
@@ -20,7 +21,25 @@ struct ContentView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                        .disabled(runID != nil)
+                        .disabled(runID != nil || microphone.isStarting || microphone.isRecording)
+                }
+
+                Section {
+                    SecureField("Временен ключ за звук", text: $audioToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(microphone.isStarting || microphone.isRecording)
+                    Button("Предавай към Mac", systemImage: "waveform") {
+                        microphone.startStreaming(address: backendAddress, token: audioToken)
+                    }
+                    .disabled(audioToken.isEmpty || microphone.isStarting || microphone.isRecording)
+                    if let bytes = microphone.receivedBytes {
+                        LabeledContent("Бекендът получи", value: "\(bytes) байта")
+                    }
+                } header: {
+                    Text("Предаване на звук")
+                } footer: {
+                    Text("Използвай само доверена Wi-Fi мрежа. При HTTP звукът и временният ключ се изпращат без криптиране.")
                 }
 
                 Section("Тестов транскрипт") {
@@ -72,7 +91,7 @@ struct ContentView: View {
         Section("Микрофон") {
             if microphone.isRecording {
                 Button("Спри записа", systemImage: "stop.fill", action: microphone.stop)
-                Label("Записва се", systemImage: "mic.fill")
+                Label(microphone.receivedBytes == nil ? "Записва се" : "Предаване към Mac", systemImage: "mic.fill")
                 ProgressView("Ниво на микрофона", value: microphone.level)
             } else {
                 Button("Започни запис", systemImage: "mic.fill", action: microphone.start)
