@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var microphone = MicrophoneCapture()
 #if DEBUG
     @AppStorage("fixtureBackendAddress") private var backendAddress = "http://localhost:3000"
     @State private var viewModel = FixtureCheckViewModel()
@@ -8,9 +10,10 @@ struct ContentView: View {
 #endif
 
     var body: some View {
-#if DEBUG
         NavigationStack {
             Form {
+                microphoneSection
+#if DEBUG
                 Section("Локален бекенд") {
                     TextField("Адрес на бекенда", text: $backendAddress, prompt: Text("http://my-mac.local:3000"))
                         .textContentType(.URL)
@@ -43,19 +46,44 @@ struct ContentView: View {
                         Text(result.explanation)
                     }
                 }
+#endif
             }
             .navigationTitle("FactCheck Live")
         }
+        .task {
+            await microphone.monitorInterruptions()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background || (phase == .inactive && microphone.isRecording) {
+                microphone.stop()
+            }
+        }
+        .onDisappear(perform: microphone.stop)
+#if DEBUG
         .task(id: runID) {
             guard runID != nil else { return }
             defer { runID = nil }
             await viewModel.run(address: backendAddress)
         }
-#else
-        Text("FactCheck Live")
-            .font(.title.bold())
-            .padding()
 #endif
+    }
+
+    private var microphoneSection: some View {
+        Section("Микрофон") {
+            if microphone.isRecording {
+                Button("Спри записа", systemImage: "stop.fill", action: microphone.stop)
+                Label("Записва се", systemImage: "mic.fill")
+                ProgressView("Ниво на микрофона", value: microphone.level)
+            } else {
+                Button("Започни запис", systemImage: "mic.fill", action: microphone.start)
+                    .disabled(microphone.isStarting)
+            }
+
+            if let message = microphone.message {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
 #if DEBUG
