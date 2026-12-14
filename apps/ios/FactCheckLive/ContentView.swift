@@ -6,6 +6,8 @@ struct ContentView: View {
 #if DEBUG
     @AppStorage("fixtureBackendAddress") private var backendAddress = "http://localhost:3000"
     @State private var audioToken = ""
+    @State private var streamToMac = false
+    @State private var showingSettings = false
     @State private var viewModel = FixtureCheckViewModel()
     @State private var runID: UUID?
 #endif
@@ -15,6 +17,87 @@ struct ContentView: View {
             Form {
                 microphoneSection
 #if DEBUG
+                if streamToMac, let bytes = microphone.receivedBytes {
+                    LabeledContent("Бекендът получи", value: "\(bytes) байта")
+                }
+#endif
+            }
+            .navigationTitle("FactCheck Live")
+#if DEBUG
+            .toolbar {
+                Button("Настройки за тестове", systemImage: "gearshape") {
+                    showingSettings = true
+                }
+                .disabled(microphone.isStarting || microphone.isRecording)
+            }
+            .sheet(isPresented: $showingSettings) {
+                debugSettings.interactiveDismissDisabled(invalidStreamSettings)
+            }
+#endif
+        }
+        .task {
+            await microphone.monitorInterruptions()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background || (phase == .inactive && microphone.isRecording) {
+                microphone.stop()
+            }
+        }
+        .onDisappear(perform: microphone.stop)
+#if DEBUG
+        .task(id: runID) {
+            guard runID != nil else { return }
+            defer { runID = nil }
+            await viewModel.run(address: backendAddress)
+        }
+#endif
+    }
+
+    private var microphoneSection: some View {
+        Section("Микрофон") {
+            if microphone.isRecording {
+                Button("Спри записа", systemImage: "stop.fill", action: microphone.stop)
+                Label(microphone.receivedBytes == nil ? "Записва се" : "Предаване към Mac", systemImage: "mic.fill")
+                ProgressView("Ниво на микрофона", value: microphone.level)
+            } else {
+                Button("Започни запис", systemImage: "mic.fill", action: startRecording)
+                    .disabled(microphone.isStarting)
+#if DEBUG
+                if streamToMac {
+                    Text("Звукът ще се изпрати до \(backendAddress) без съхранение.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Тест на микрофона. Звукът остава на устройството и не се запазва.")
+                        .foregroundStyle(.secondary)
+                }
+#endif
+            }
+
+            if let message = microphone.message {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func startRecording() {
+#if DEBUG
+        if streamToMac {
+            microphone.startStreaming(address: backendAddress, token: audioToken)
+            return
+        }
+#endif
+        microphone.start()
+    }
+
+#if DEBUG
+    private var invalidStreamSettings: Bool {
+        streamToMac && AudioStreamClient(address: backendAddress, token: audioToken) == nil
+    }
+
+    private var debugSettings: some View {
+        NavigationStack {
+            Form {
                 Section("Локален бекенд") {
                     TextField("Адрес на бекенда", text: $backendAddress, prompt: Text("http://my-mac.local:3000"))
                         .textContentType(.URL)
@@ -25,16 +108,14 @@ struct ContentView: View {
                 }
 
                 Section {
-                    SecureField("Временен ключ за звук", text: $audioToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .disabled(microphone.isStarting || microphone.isRecording)
-                    Button("Предавай към Mac", systemImage: "waveform") {
-                        microphone.startStreaming(address: backendAddress, token: audioToken)
-                    }
-                    .disabled(audioToken.isEmpty || microphone.isStarting || microphone.isRecording)
-                    if let bytes = microphone.receivedBytes {
-                        LabeledContent("Бекендът получи", value: "\(bytes) байта")
+                    Toggle("Предавай звук към Mac", isOn: $streamToMac)
+                    if streamToMac {
+                        SecureField("Временен ключ за звук", text: $audioToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if invalidStreamSettings {
+                            Text("Въведи локален адрес и 32-знаковия ключ от бекенда или изключи предаването.")
+                        }
                     }
                 } header: {
                     Text("Предаване на звук")
@@ -65,47 +146,15 @@ struct ContentView: View {
                         Text(result.explanation)
                     }
                 }
-#endif
             }
-            .navigationTitle("FactCheck Live")
-        }
-        .task {
-            await microphone.monitorInterruptions()
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background || (phase == .inactive && microphone.isRecording) {
-                microphone.stop()
-            }
-        }
-        .onDisappear(perform: microphone.stop)
-#if DEBUG
-        .task(id: runID) {
-            guard runID != nil else { return }
-            defer { runID = nil }
-            await viewModel.run(address: backendAddress)
-        }
-#endif
-    }
-
-    private var microphoneSection: some View {
-        Section("Микрофон") {
-            if microphone.isRecording {
-                Button("Спри записа", systemImage: "stop.fill", action: microphone.stop)
-                Label(microphone.receivedBytes == nil ? "Записва се" : "Предаване към Mac", systemImage: "mic.fill")
-                ProgressView("Ниво на микрофона", value: microphone.level)
-            } else {
-                Button("Започни запис", systemImage: "mic.fill", action: microphone.start)
-                    .disabled(microphone.isStarting)
-            }
-
-            if let message = microphone.message {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.secondary)
+            .navigationTitle("Настройки за тестове")
+            .toolbar {
+                Button("Готово") { showingSettings = false }
+                    .disabled(invalidStreamSettings)
             }
         }
     }
 
-#if DEBUG
     private func startCheck() {
         runID = UUID()
     }
