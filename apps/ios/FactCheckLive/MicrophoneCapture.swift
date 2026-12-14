@@ -9,9 +9,11 @@ final class MicrophoneCapture {
     private(set) var isRecording = false
     private(set) var level = 0.0
     private(set) var message: String?
+    private(set) var receivedBytes: Int?
 
     private var startTask: Task<Void, Never>?
     @ObservationIgnored private var meterTask: Task<Void, Never>?
+    @ObservationIgnored private var uploadTask: Task<Void, Never>?
     @ObservationIgnored private var levelsContinuation: AsyncStream<Double>.Continuation?
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var configurationObserver: (id: UUID, token: NSObjectProtocol)?
@@ -19,8 +21,23 @@ final class MicrophoneCapture {
     var isStarting: Bool { startTask != nil }
 
     func start() {
+        start(stream: nil)
+    }
+
+#if DEBUG
+    func startStreaming(address: String, token: String) {
+        guard let stream = AudioStreamClient(address: address, token: token) else {
+            message = String(localized: "Провери локалния адрес на Mac и ключа от 32 знака.")
+            return
+        }
+        start(stream: stream)
+    }
+#endif
+
+    private func start(stream: AudioStreamClient?) {
         guard !isStarting, !isRecording else { return }
         message = nil
+        receivedBytes = nil
 
         startTask = Task { [weak self] in
             let granted = await AVAudioApplication.requestRecordPermission()
@@ -33,7 +50,7 @@ final class MicrophoneCapture {
             }
 
             do {
-                try beginCapture()
+                try beginCapture(stream: stream)
             } catch {
                 stop()
                 message = String(localized: "Микрофонът не може да стартира. Опитай отново.")
@@ -44,6 +61,8 @@ final class MicrophoneCapture {
     func stop() {
         startTask?.cancel()
         startTask = nil
+        uploadTask?.cancel()
+        uploadTask = nil
         guard let engine else { return }
 
         if let configurationObserver {
@@ -74,36 +93,54 @@ final class MicrophoneCapture {
         for await type in interruptionTypes {
             if type == AVAudioSession.InterruptionType.began.rawValue, isRecording {
                 stop()
-                message = String(localized: "Записът беше прекъснат. Натисни „Започни запис“, за да продължиш.")
+                message = String(localized: "Записът беше прекъснат. Стартирай го отново.")
             }
         }
     }
 
-    private func beginCapture() throws {
+    private func beginCapture(stream: AudioStreamClient?) throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement)
         try session.setActive(true)
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
-        let format = input.inputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
+        let hardware = input.inputFormat(forBus: 0)
+        let format = input.outputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0,
+              format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32 else {
             try session.setActive(false, options: .notifyOthersOnDeactivation)
             message = String(localized: "Няма достъпен микрофон.")
             return
         }
 
         let (levels, continuation) = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        // Only a meter reading crosses threads. The audio buffer stays in the tap.
-        input.installTap(onBus: 0, bufferSize: 1_024, format: nil) { @Sendable buffer, _ in
+        let observationID = UUID()
+        let audio = stream.map { _ in AsyncStream<[Float]>.makeStream(bufferingPolicy: .bufferingOldest(12)) }
+        let sink = audio?.continuation
+        input.installTap(onBus: 0, bufferSize: 1_024, format: nil) { @Sendable [weak self] buffer, _ in
             guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             var peak: Float = 0
             vDSP_maxmgv(samples, vDSP_Stride(buffer.stride), &peak, vDSP_Length(buffer.frameLength))
             continuation.yield(Double(min(peak, 1)))
+
+            // The tap owns the buffer. Copy only the first channel for the upload task.
+            guard let sink else { return }
+            let count = Int(buffer.frameLength)
+            let mono = buffer.stride == 1
+                ? Array(UnsafeBufferPointer(start: samples, count: count))
+                : (0..<count).map { samples[$0 * buffer.stride] }
+            if case .dropped = sink.yield(mono) {
+                sink.finish()
+                Task { @MainActor [weak self] in
+                    guard let self, configurationObserver?.id == observationID else { return }
+                    stop()
+                    message = String(localized: "Връзката изостана и част от звука се изгуби. Опитай отново.")
+                }
+            }
         }
         levelsContinuation = continuation
         self.engine = engine
-        let observationID = UUID()
         let token = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
@@ -111,12 +148,29 @@ final class MicrophoneCapture {
             Task { @MainActor [weak self] in
                 guard let self, configurationObserver?.id == observationID else { return }
                 stop()
-                message = String(localized: "Аудиоустройството се промени. Натисни „Започни запис“, за да продължиш.")
+                message = String(localized: "Аудиоустройството се промени. Стартирай записа отново.")
             }
         }
         configurationObserver = (observationID, token)
         try engine.start()
         isRecording = true
+
+        if let stream, let audio {
+            receivedBytes = 0
+            let sampleRate = format.sampleRate
+            uploadTask = Task { [weak self] in
+                do {
+                    try await stream.send(audio.stream, sampleRate: sampleRate) { [weak self] bytes in
+                        guard !Task.isCancelled else { return }
+                        self?.receivedBytes = bytes
+                    }
+                } catch {
+                    guard !Task.isCancelled, let self else { return }
+                    stop()
+                    message = String(localized: "Предаването спря. Провери адреса, ключа и Wi-Fi мрежата.")
+                }
+            }
+        }
 
         meterTask = Task { [weak self] in
             for await peak in levels {

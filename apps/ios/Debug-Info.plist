@@ -8,6 +8,6 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>FactCheck Live connects to the development backend on your Mac to run a sample fact-check.</string>
+	<string>FactCheck Live се свързва с твоя Mac за тестова проверка или за предаване на звук, когато го избереш.</string>
 </dict>
 </plist>
