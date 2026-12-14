@@ -14,6 +14,7 @@ final class MicrophoneCapture {
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     @ObservationIgnored private var levelsContinuation: AsyncStream<Double>.Continuation?
     @ObservationIgnored private var engine: AVAudioEngine?
+    @ObservationIgnored private var configurationObserver: (id: UUID, token: NSObjectProtocol)?
 
     var isStarting: Bool { startTask != nil }
 
@@ -45,6 +46,10 @@ final class MicrophoneCapture {
         startTask = nil
         guard let engine else { return }
 
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver.token)
+            self.configurationObserver = nil
+        }
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         levelsContinuation?.finish()
@@ -98,6 +103,18 @@ final class MicrophoneCapture {
         }
         levelsContinuation = continuation
         self.engine = engine
+        let observationID = UUID()
+        let token = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            // Leave the engine's notification queue before tearing down capture.
+            Task { @MainActor [weak self] in
+                guard let self, configurationObserver?.id == observationID else { return }
+                stop()
+                message = String(localized: "Аудиоустройството се промени. Натисни „Започни запис“, за да продължиш.")
+            }
+        }
+        configurationObserver = (observationID, token)
         try engine.start()
         isRecording = true
 
