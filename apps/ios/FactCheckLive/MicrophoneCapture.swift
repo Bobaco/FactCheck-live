@@ -10,10 +10,14 @@ final class MicrophoneCapture {
     private(set) var level = 0.0
     private(set) var message: String?
     private(set) var receivedBytes: Int?
+    private(set) var transcript = LiveTranscript()
+    private(set) var isFinishing = false
 
     private var startTask: Task<Void, Never>?
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     @ObservationIgnored private var uploadTask: Task<Void, Never>?
+    @ObservationIgnored private var speechInput: AsyncStream<[Float]>.Continuation?
+    @ObservationIgnored private var finishTimeout: Task<Void, Never>?
     @ObservationIgnored private var levelsContinuation: AsyncStream<Double>.Continuation?
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var configurationObserver: (id: UUID, token: NSObjectProtocol)?
@@ -25,8 +29,8 @@ final class MicrophoneCapture {
     }
 
 #if DEBUG
-    func startStreaming(address: String, token: String) {
-        guard let stream = AudioStreamClient(address: address, token: token) else {
+    func startStreaming(address: String, token: String, transcribe: Bool) {
+        guard let stream = AudioStreamClient(address: address, token: token, transcribe: transcribe) else {
             message = String(localized: "Провери локалния адрес на Mac и ключа от 32 знака.")
             return
         }
@@ -35,9 +39,10 @@ final class MicrophoneCapture {
 #endif
 
     private func start(stream: AudioStreamClient?) {
-        guard !isStarting, !isRecording else { return }
+        guard !isStarting, !isRecording, !isFinishing else { return }
         message = nil
         receivedBytes = nil
+        transcript = LiveTranscript()
 
         startTask = Task { [weak self] in
             let granted = await AVAudioApplication.requestRecordPermission()
@@ -58,11 +63,38 @@ final class MicrophoneCapture {
         }
     }
 
+    // User Stop drains already captured frames. Interruptions cancel immediately.
+    func finish() {
+        guard let speechInput else { return stop() }
+        isFinishing = true
+        stopEngine()
+        speechInput.finish()
+        finishTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, let self else { return }
+            stop()
+            message = String(localized: "Времето за изчакване изтече. Последните думи може да липсват.")
+        }
+    }
+
     func stop() {
         startTask?.cancel()
         startTask = nil
         uploadTask?.cancel()
+        clearUpload()
+        stopEngine()
+    }
+
+    private func clearUpload() {
+        finishTimeout?.cancel()
+        finishTimeout = nil
+        speechInput = nil
+        transcript.discardDraft()
+        isFinishing = false
         uploadTask = nil
+    }
+
+    private func stopEngine() {
         guard let engine else { return }
 
         if let configurationObserver {
@@ -157,17 +189,30 @@ final class MicrophoneCapture {
 
         if let stream, let audio {
             receivedBytes = 0
+            if stream.transcribe { speechInput = audio.continuation }
             let sampleRate = format.sampleRate
             uploadTask = Task { [weak self] in
                 do {
-                    try await stream.send(audio.stream, sampleRate: sampleRate) { [weak self] bytes in
+                    try await stream.send(audio.stream, sampleRate: sampleRate, onReceipt: { [weak self] bytes in
                         guard !Task.isCancelled else { return }
                         self?.receivedBytes = bytes
+                    }, onTranscript: { [weak self] update in
+                        guard !Task.isCancelled else { return }
+                        self?.transcript.apply(update)
+                    })
+                    guard !Task.isCancelled, let self else { return }
+                    clearUpload()
+                    if stream.transcribe && transcript.confirmed.isEmpty {
+                        message = String(localized: "Не беше разпозната реч.")
                     }
                 } catch {
                     guard !Task.isCancelled, let self else { return }
                     stop()
-                    message = String(localized: "Предаването спря. Провери адреса, ключа и Wi-Fi мрежата.")
+                    if case AudioStreamClient.Failure.speechUnavailable = error {
+                        message = String(localized: "Azure Speech е недостъпен. Провери настройките на бекенда.")
+                    } else {
+                        message = String(localized: "Предаването спря. Провери адреса, ключа и Wi-Fi мрежата.")
+                    }
                 }
             }
         }
