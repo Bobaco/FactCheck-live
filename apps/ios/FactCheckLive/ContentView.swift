@@ -7,6 +7,7 @@ struct ContentView: View {
     @AppStorage("fixtureBackendAddress") private var backendAddress = "http://localhost:3000"
     @State private var audioToken = ""
     @State private var streamToMac = false
+    @State private var transcribe = false
     @State private var showingSettings = false
     @State private var viewModel = FixtureCheckViewModel()
     @State private var runID: UUID?
@@ -17,7 +18,16 @@ struct ContentView: View {
             Form {
                 microphoneSection
 #if DEBUG
-                if streamToMac, let bytes = microphone.receivedBytes {
+                if !microphone.transcript.confirmed.isEmpty || !microphone.transcript.draft.isEmpty {
+                    Section("Разпознат текст") {
+                        if !microphone.transcript.confirmed.isEmpty {
+                            Text(microphone.transcript.confirmed).textSelection(.enabled)
+                        }
+                        if !microphone.transcript.draft.isEmpty {
+                            Text(microphone.transcript.draft).foregroundStyle(.secondary)
+                        }
+                    }
+                } else if streamToMac, !transcribe, let bytes = microphone.receivedBytes {
                     LabeledContent("Бекендът получи", value: "\(bytes) байта")
                 }
 #endif
@@ -28,7 +38,7 @@ struct ContentView: View {
                 Button("Настройки за тестове", systemImage: "gearshape") {
                     showingSettings = true
                 }
-                .disabled(microphone.isStarting || microphone.isRecording)
+                .disabled(microphone.isStarting || microphone.isRecording || microphone.isFinishing)
             }
             .sheet(isPresented: $showingSettings) {
                 debugSettings.interactiveDismissDisabled(invalidStreamSettings)
@@ -55,15 +65,20 @@ struct ContentView: View {
 
     private var microphoneSection: some View {
         Section("Микрофон") {
-            if microphone.isRecording {
-                Button("Спри записа", systemImage: "stop.fill", action: microphone.stop)
+            if microphone.isFinishing {
+                ProgressView("Изчакване на последните думи…")
+            } else if microphone.isRecording {
+                Button("Спри записа", systemImage: "stop.fill", action: microphone.finish)
                 Label(microphone.receivedBytes == nil ? "Записва се" : "Предаване към Mac", systemImage: "mic.fill")
                 ProgressView("Ниво на микрофона", value: microphone.level)
             } else {
                 Button("Започни запис", systemImage: "mic.fill", action: startRecording)
                     .disabled(microphone.isStarting)
 #if DEBUG
-                if streamToMac {
+                if streamToMac && transcribe {
+                    Text("Звукът ще се изпрати през Mac до Azure Speech. Текстът остава до следващия запис.")
+                        .foregroundStyle(.secondary)
+                } else if streamToMac {
                     Text("Звукът ще се изпрати до \(backendAddress) без съхранение.")
                         .foregroundStyle(.secondary)
                 } else {
@@ -83,7 +98,7 @@ struct ContentView: View {
     private func startRecording() {
 #if DEBUG
         if streamToMac {
-            microphone.startStreaming(address: backendAddress, token: audioToken)
+            microphone.startStreaming(address: backendAddress, token: audioToken, transcribe: transcribe)
             return
         }
 #endif
@@ -110,6 +125,10 @@ struct ContentView: View {
                 Section {
                     Toggle("Предавай звук към Mac", isOn: $streamToMac)
                     if streamToMac {
+                        Toggle("Azure Speech · български", isOn: $transcribe)
+                        if transcribe {
+                            Text("Azure обработва звука в облака. Услугата може да се таксува.")
+                        }
                         SecureField("Временен ключ за звук", text: $audioToken)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
