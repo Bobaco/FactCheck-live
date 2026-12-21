@@ -6,8 +6,17 @@ export interface SpeechStream {
   close(): void;
 }
 
+export interface FinalPhrase {
+  kind: 'final';
+  text: string;
+  offsetTicks: number;
+  durationTicks: number;
+}
+
+export type TranscriptUpdate = { kind: 'partial'; text: string } | FinalPhrase;
+
 interface SpeechEvents {
-  transcript(kind: 'partial' | 'final', text: string): void;
+  transcript(update: TranscriptUpdate): void;
   complete(): void;
   failed(): void;
 }
@@ -48,16 +57,27 @@ export function openAzureSpeech(events: SpeechEvents): SpeechStream {
     close();
     events.failed();
   }
-  function emit(kind: 'partial' | 'final', text: string) {
+  function emit(update: TranscriptUpdate) {
     if (closed) return;
-    if (typeof text !== 'string' || Buffer.byteLength(text) > 8192) return fail();
-    if (text.trim()) events.transcript(kind, text);
+    const { text } = update;
+    if (typeof text !== 'string' || text.includes('\0') || Buffer.byteLength(text) > 8192) return fail();
+    if (!text.trim()) return;
+    if (update.kind === 'final') {
+      const { offsetTicks, durationTicks } = update;
+      if (!Number.isSafeInteger(offsetTicks) || offsetTicks < 0 ||
+          !Number.isSafeInteger(durationTicks) || durationTicks <= 0 ||
+          !Number.isSafeInteger(offsetTicks + durationTicks)) return fail();
+    }
+    events.transcript(update);
   }
 
-  recognizer.recognizing = (_, { result }) => emit('partial', result.text);
+  recognizer.recognizing = (_, { result }) => emit({ kind: 'partial', text: result.text });
   recognizer.recognized = (_, { result }) => {
-    if (result.reason === sdk.ResultReason.RecognizedSpeech) emit('final', result.text);
-    else if (result.reason === sdk.ResultReason.NoMatch && !closed) events.transcript('partial', '');
+    if (result.reason === sdk.ResultReason.RecognizedSpeech) {
+      emit({ kind: 'final', text: result.text, offsetTicks: result.offset, durationTicks: result.duration });
+    } else if (result.reason === sdk.ResultReason.NoMatch && !closed) {
+      events.transcript({ kind: 'partial', text: '' });
+    }
   };
   recognizer.canceled = (_, event) => {
     if (!ending || event.reason !== sdk.CancellationReason.EndOfStream) fail();

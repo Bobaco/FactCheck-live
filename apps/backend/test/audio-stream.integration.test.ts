@@ -1,11 +1,14 @@
 import 'reflect-metadata';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { afterEach, expect, test, vi } from 'vitest';
+import { escapeIdentifier, Pool } from 'pg';
+import { PgBoss } from 'pg-boss';
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { AppModule } from '../src/app.module.js';
+import { EXTRACTION_QUEUE } from '../src/sessions/session-store.js';
 
 // Exercise the real transport and adapter, replacing only Microsoft's network SDK.
 const speech = vi.hoisted(() => ({
@@ -15,7 +18,7 @@ const speech = vi.hoisted(() => ({
   eof: vi.fn(),
   close: vi.fn(),
   partial: vi.fn<(text: string) => void>(),
-  final: vi.fn<(text: string) => void>(),
+  final: vi.fn<(text: string, offset?: number, duration?: number) => void>(),
   stopped: () => {},
   cancel: () => {},
 }));
@@ -36,7 +39,8 @@ vi.mock('microsoft-cognitiveservices-speech-sdk', () => ({
       close = speech.close;
       startContinuousRecognitionAsync(ready: () => void) {
         speech.partial.mockImplementation(text => this.recognizing(this, { result: { text } }));
-        speech.final.mockImplementation(text => this.recognized(this, { result: { text, reason: 3 } }));
+        speech.final.mockImplementation((text, offset = 0, duration = 500_000) =>
+          this.recognized(this, { result: { text, reason: 3, offset, duration } }));
         speech.cancel = () => this.canceled(this, { reason: 0, errorDetails: 'private' });
         speech.stopped = () => {
           this.canceled(this, { reason: 1 });
@@ -51,10 +55,10 @@ vi.mock('microsoft-cognitiveservices-speech-sdk', () => ({
 const token = randomBytes(16).toString('hex');
 let app: INestApplication | undefined;
 
-async function start(secret = token, environment = 'test') {
+async function start(secret = token, environment = 'test', databaseUrl?: string) {
   vi.stubEnv('AUDIO_STREAM_TOKEN', secret);
   vi.stubEnv('NODE_ENV', environment);
-  app = await NestFactory.create(AppModule, { logger: false });
+  app = await NestFactory.create(AppModule.development(databaseUrl), { logger: false });
   await app.listen(0, '127.0.0.1');
   const url = new URL('/v1/audio', await app.getUrl());
   url.protocol = 'ws:';
@@ -133,6 +137,14 @@ test('fails explicitly without Azure credentials', async () => {
   expect(speech.write).not.toHaveBeenCalled();
 });
 
+test('rejects invalid provider timing instead of confirming the phrase', async () => {
+  const client = await openSpeech();
+  client.send(Buffer.alloc(2));
+  await once(client, 'message');
+  speech.final('Невалидно време', -1);
+  expect((await once(client, 'close'))[0]).toBe(1011);
+});
+
 test('provider cancellation closes the stream without exposing error details', async () => {
   const client = await openSpeech();
   client.send(Buffer.alloc(2));
@@ -188,4 +200,175 @@ test('bounds concurrent streams and closes a burst above the audio budget', asyn
   const closed = once(client, 'close');
   for (let i = 0; i < 5; i++) client.send(Buffer.alloc(16000));
   expect((await closed)[0]).toBe(1008);
+});
+
+function sessionRequest(url: URL, path = '', secret = token) {
+  const endpoint = new URL('/v1/sessions' + path, url);
+  endpoint.protocol = 'http:';
+  return fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${secret}` } });
+}
+
+test('requires pairing even in explicit transcription-only mode', async () => {
+  const url = await start();
+  expect((await sessionRequest(url, '', 'bad')).status).toBe(401);
+  expect(await (await sessionRequest(url)).json()).toEqual({ id: null });
+});
+
+test('a configured but unavailable database does not silently disable persistence', async () => {
+  const url = await start(token, 'test', 'postgresql://127.0.0.1:1/unreachable');
+  expect((await sessionRequest(url)).status).toBe(503);
+  expect((await fetch(new URL('/health', await app?.getUrl()))).status).toBe(200);
+});
+
+const serverUrl = process.env.FIXTURE_TEST_DATABASE_URL;
+
+describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', () => {
+  const name = `sessions_test_${randomUUID().replaceAll('-', '')}`;
+  let connectionString: string;
+  let admin: Pool;
+  let db: Pool;
+  let queue: PgBoss;
+  let created = false;
+
+  beforeAll(async () => {
+    if (!serverUrl) throw new Error('FIXTURE_TEST_DATABASE_URL required');
+    admin = new Pool({ connectionString: serverUrl });
+    await admin.query(`CREATE DATABASE ${escapeIdentifier(name)}`);
+    created = true;
+    const url = new URL(serverUrl);
+    url.pathname = '/' + name;
+    connectionString = url.href;
+    db = new Pool({ connectionString });
+    queue = new PgBoss({ connectionString });
+    await queue.start();
+  }, 15_000);
+
+  afterAll(async () => {
+    try {
+      await queue?.stop();
+      await db?.end();
+      if (created) await admin.query(`DROP DATABASE ${escapeIdentifier(name)}`);
+    } finally {
+      await admin?.end();
+    }
+  }, 15_000);
+
+  async function begin() {
+    vi.stubEnv('AZURE_SPEECH_KEY', 'offline');
+    vi.stubEnv('AZURE_SPEECH_REGION', 'westeurope');
+    const url = await start(token, 'test', connectionString);
+    const response = await sessionRequest(url);
+    expect(response.status).toBe(200);
+    const { id } = await response.json();
+    if (typeof id !== 'string') throw new Error('Missing recording session');
+    return { url, id };
+  }
+
+  function stream(url: URL, id: string, secret = token) {
+    return new WebSocket(url, { headers: {
+      Authorization: `Bearer ${secret}`, 'X-Transcription': 'bg-BG', 'X-Session-Id': id,
+    } });
+  }
+
+  async function segments(id: string) {
+    return (await db.query(
+      'select id, sequence, offset_ticks, duration_ticks, text from transcript_segments where session_id = $1 order by sequence',
+      [id],
+    )).rows;
+  }
+
+  test('commits during recording, deduplicates finals and drains the last phrase before done', async () => {
+    const { url, id } = await begin();
+    const client = stream(url, id);
+    await once(client, 'open');
+    const messages: string[] = [];
+    client.on('message', data => messages.push(data.toString()));
+    client.send(Buffer.alloc(3200));
+    await once(client, 'message');
+    speech.partial('Безработицата');
+    await once(client, 'message');
+    expect(await segments(id)).toEqual([]);
+    speech.final('Безработицата не е 15%.', 50_000);
+    await once(client, 'message');
+    const [first] = await segments(id);
+    expect(first).toMatchObject({
+      sequence: 1, offset_ticks: '50000', duration_ticks: '500000', text: 'Безработицата не е 15%.',
+    });
+    const jobs = await queue.findJobs(EXTRACTION_QUEUE, { id: first.id });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].data).toEqual({ segmentId: first.id });
+    expect((await db.query('select stopped_at from recording_sessions where id = $1', [id])).rows[0].stopped_at).toBeNull();
+
+    speech.final('Безработицата не е 15%.', 50_000);
+    client.send('stop');
+    await vi.waitFor(() => expect(speech.eof).toHaveBeenCalledOnce());
+    speech.final('Тя е 5%.', 600_000, 400_000);
+    speech.stopped();
+    expect((await once(client, 'close'))[0]).toBe(1000);
+    expect(messages.slice(2)).toEqual([
+      JSON.stringify({ kind: 'final', text: 'Безработицата не е 15%.' }),
+      JSON.stringify({ kind: 'final', text: 'Тя е 5%.' }), 'done',
+    ]);
+    const rows = await segments(id);
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ sequence: 2, offset_ticks: '600000', text: 'Тя е 5%.' });
+    expect((await sessionRequest(url, `/${id}/stop`)).status).toBe(204);
+    expect((await sessionRequest(url, `/${id}/stop`)).status).toBe(204);
+    await expect(once(stream(url, id), 'open')).rejects.toThrow('404');
+    await app?.close();
+    app = undefined;
+    await start(token, 'test', connectionString);
+    expect(await segments(id)).toEqual(rows);
+    for (const row of rows) {
+      expect(await queue.findJobs(EXTRACTION_QUEUE, { id: row.id })).toHaveLength(1);
+    }
+  }, 15_000);
+
+  test('retains accepted phrases across disconnects when the next stream resets offsets', async () => {
+    const { url, id } = await begin();
+    for (const text of ['Първа фраза.', 'След прекъсването.']) {
+      const client = stream(url, id.toUpperCase());
+      await once(client, 'open');
+      client.send(Buffer.alloc(3200));
+      await once(client, 'message');
+      speech.final(text, 0);
+      expect((await once(client, 'message'))[0].toString()).toBe(JSON.stringify({ kind: 'final', text }));
+      client.terminate();
+      await vi.waitFor(() => expect(speech.close).toHaveBeenCalledOnce());
+      speech.close.mockClear();
+    }
+    expect(await segments(id)).toMatchObject([
+      { sequence: 1, offset_ticks: '0', text: 'Първа фраза.' },
+      { sequence: 2, offset_ticks: '0', text: 'След прекъсването.' },
+    ]);
+  });
+
+  test('rejects invalid IDs, unknown sessions and sessions owned by another token', async () => {
+    const { url, id } = await begin();
+    await expect(once(stream(url, 'bad'), 'open')).rejects.toThrow('400');
+    await expect(once(stream(url, randomUUID()), 'open')).rejects.toThrow('404');
+    const other = randomBytes(16).toString('hex');
+    vi.stubEnv('AUDIO_STREAM_TOKEN', other);
+    await expect(once(stream(url, id, other), 'open')).rejects.toThrow('404');
+    expect((await sessionRequest(url, `/${id}/stop`, other)).status).toBe(404);
+    expect(speech.write).not.toHaveBeenCalled();
+  });
+
+  test('rolls back a final and reports failure instead of done if the queue disappears', async () => {
+    const { url, id } = await begin();
+    const client = stream(url, id);
+    await once(client, 'open');
+    client.send(Buffer.alloc(3200));
+    await once(client, 'message');
+    await queue.deleteQueue(EXTRACTION_QUEUE);
+    const messages: string[] = [];
+    client.on('message', data => messages.push(data.toString()));
+    client.send('stop');
+    await vi.waitFor(() => expect(speech.eof).toHaveBeenCalledOnce());
+    speech.final('Този текст не трябва да остане.');
+    speech.stopped();
+    expect((await once(client, 'close'))[0]).toBe(1011);
+    expect(messages).toEqual([]);
+    expect(await segments(id)).toEqual([]);
+  });
 });
