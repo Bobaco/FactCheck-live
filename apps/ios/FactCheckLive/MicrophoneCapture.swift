@@ -21,30 +21,33 @@ final class MicrophoneCapture {
     @ObservationIgnored private var levelsContinuation: AsyncStream<Double>.Continuation?
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var configurationObserver: (id: UUID, token: NSObjectProtocol)?
+#if DEBUG
+    @ObservationIgnored private let transcription = Task { try await DevelopmentBackend.transcription() }
+#endif
 
     var isStarting: Bool { startTask != nil }
 
     func start() {
-        start(stream: nil)
-    }
-
-#if DEBUG
-    func startStreaming(address: String, token: String, transcribe: Bool) {
-        guard let stream = AudioStreamClient(address: address, token: token, transcribe: transcribe) else {
-            message = String(localized: "Провери локалния адрес на Mac и ключа от 32 знака.")
-            return
-        }
-        start(stream: stream)
-    }
-#endif
-
-    private func start(stream: AudioStreamClient?) {
         guard !isStarting, !isRecording, !isFinishing else { return }
         message = nil
         receivedBytes = nil
-        transcript = LiveTranscript()
 
         startTask = Task { [weak self] in
+#if DEBUG
+            guard let transcription = self?.transcription else { return }
+            let stream: AudioStreamClient
+            do {
+                stream = try await transcription.value
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.startTask = nil
+                self?.message = error.localizedDescription
+                return
+            }
+            guard !Task.isCancelled else { return }
+#else
+            let stream: AudioStreamClient? = nil
+#endif
             let granted = await AVAudioApplication.requestRecordPermission()
             guard !Task.isCancelled, let self else { return }
             startTask = nil
@@ -83,6 +86,12 @@ final class MicrophoneCapture {
         uploadTask?.cancel()
         clearUpload()
         stopEngine()
+    }
+
+    func interrupt() {
+        guard isStarting || isRecording || isFinishing else { return }
+        stop()
+        message = String(localized: "Записът беше прекъснат. Стартирай го отново.")
     }
 
     private func clearUpload() {
@@ -124,8 +133,7 @@ final class MicrophoneCapture {
             .compactMap { $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt }
         for await type in interruptionTypes {
             if type == AVAudioSession.InterruptionType.began.rawValue, isRecording {
-                stop()
-                message = String(localized: "Записът беше прекъснат. Стартирай го отново.")
+                interrupt()
             }
         }
     }
@@ -185,6 +193,7 @@ final class MicrophoneCapture {
         }
         configurationObserver = (observationID, token)
         try engine.start()
+        transcript = LiveTranscript()
         isRecording = true
 
         if let stream, let audio {
@@ -211,7 +220,7 @@ final class MicrophoneCapture {
                     if case AudioStreamClient.Failure.speechUnavailable = error {
                         message = String(localized: "Azure Speech е недостъпен. Провери настройките на бекенда.")
                     } else {
-                        message = String(localized: "Предаването спря. Провери адреса, ключа и Wi-Fi мрежата.")
+                        message = String(localized: "Няма връзка с Mac. Провери бекенда, Wi-Fi и достъпа до локалната мрежа.")
                     }
                 }
             }

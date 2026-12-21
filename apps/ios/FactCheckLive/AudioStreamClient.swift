@@ -3,6 +3,85 @@ import Foundation
 import Network
 import os
 
+#if DEBUG
+import Security
+
+enum DevelopmentBackend {
+    static var defaultAddress: String {
+#if targetEnvironment(simulator)
+        "http://localhost:3000"
+#else
+        deviceAddress(host: Bundle.main.object(forInfoDictionaryKey: "FactCheckMacHost") as? String)
+#endif
+    }
+
+    static func deviceAddress(host: String?) -> String {
+        guard let host, !host.isEmpty else { return "" }
+        return "http://\(host):3000"
+    }
+
+    enum Failure: LocalizedError {
+        case missingHost, pairingRequired, keychain
+
+        var errorDescription: String? {
+            switch self {
+            case .missingHost:
+                String(localized: "Липсва адресът на Mac в локалната Debug конфигурация.")
+            case .pairingRequired:
+                String(localized: "Свържи устройството с бекенда от Mac чрез apps/ios/pair.mjs.")
+            case .keychain:
+                String(localized: "Няма достъп до Keychain. Отключи телефона и отвори приложението отново.")
+            }
+        }
+    }
+
+    // Pair once using the Mac's developer tools. Both Run and Home Screen
+    // launches then use the Keychain entry for that specific backend.
+    @concurrent
+    static func transcription(
+        address: String = defaultAddress,
+        launchToken: String? = ProcessInfo.processInfo.environment["AUDIO_STREAM_TOKEN"]
+    ) async throws -> AudioStreamClient {
+        guard !address.isEmpty else { throw Failure.missingHost }
+        var token = launchToken ?? ""
+#if os(iOS)
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "FactCheckLive.debug.audio",
+            kSecAttrAccount as String: address,
+        ]
+        if token.isEmpty {
+            var query = item
+            query[kSecReturnData as String] = true
+            var value: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &value)
+            if status == errSecItemNotFound { throw Failure.pairingRequired }
+            guard status == errSecSuccess, let data = value as? Data else { throw Failure.keychain }
+            token = String(decoding: data, as: UTF8.self)
+        }
+#endif
+        guard let client = AudioStreamClient(address: address, token: token, transcribe: true) else {
+            throw Failure.pairingRequired
+        }
+#if os(iOS)
+        if launchToken?.isEmpty == false {
+            let attributes: [String: Any] = [
+                kSecValueData as String: Data(token.utf8),
+                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            ]
+            var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+            if status == errSecItemNotFound {
+                let newItem = item.merging(attributes) { _, value in value }
+                status = SecItemAdd(newItem as CFDictionary, nil)
+            }
+            guard status == errSecSuccess else { throw Failure.keychain }
+        }
+#endif
+        return client
+    }
+}
+#endif
+
 struct SpeechUpdate: Decodable, Sendable {
     enum Kind: String, Decodable, Sendable { case partial, final }
     let kind: Kind
@@ -12,6 +91,7 @@ struct SpeechUpdate: Decodable, Sendable {
 struct LiveTranscript {
     private(set) var confirmed = ""
     private(set) var draft = ""
+    var isEmpty: Bool { confirmed.isEmpty && draft.isEmpty }
 
     mutating func apply(_ update: SpeechUpdate) {
         switch update.kind {
@@ -35,6 +115,7 @@ struct AudioStreamClient: Sendable {
 
 #if DEBUG
     init?(address: String, token: String, transcribe: Bool = false) {
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard token.wholeMatch(of: /[0-9a-f]{32}/) != nil,
               var parts = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",

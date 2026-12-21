@@ -24,6 +24,7 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 *.ipa
+/apps/ios/Local.xcconfig
 
 # IDE
 .vscode/settings.json
