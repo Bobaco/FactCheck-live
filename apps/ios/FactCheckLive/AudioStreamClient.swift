@@ -3,11 +3,119 @@ import Foundation
 import Network
 import os
 
+#if DEBUG
+import Security
+
+enum DevelopmentBackend {
+    static var defaultAddress: String {
+#if targetEnvironment(simulator)
+        "http://localhost:3000"
+#else
+        deviceAddress(host: Bundle.main.object(forInfoDictionaryKey: "FactCheckMacHost") as? String)
+#endif
+    }
+
+    static func deviceAddress(host: String?) -> String {
+        guard let host, !host.isEmpty else { return "" }
+        return "http://\(host):3000"
+    }
+
+    enum Failure: LocalizedError {
+        case missingHost, pairingRequired, keychain
+
+        var errorDescription: String? {
+            switch self {
+            case .missingHost:
+                String(localized: "Липсва адресът на Mac в локалната Debug конфигурация.")
+            case .pairingRequired:
+                String(localized: "Свържи устройството с бекенда от Mac чрез apps/ios/pair.mjs.")
+            case .keychain:
+                String(localized: "Няма достъп до Keychain. Отключи телефона и отвори приложението отново.")
+            }
+        }
+    }
+
+    // Pair once using the Mac's developer tools. Both Run and Home Screen
+    // launches then use the Keychain entry for that specific backend.
+    @concurrent
+    static func transcription(
+        address: String = defaultAddress,
+        launchToken: String? = ProcessInfo.processInfo.environment["AUDIO_STREAM_TOKEN"]
+    ) async throws -> AudioStreamClient {
+        guard !address.isEmpty else { throw Failure.missingHost }
+        var token = launchToken ?? ""
+#if os(iOS)
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "FactCheckLive.debug.audio",
+            kSecAttrAccount as String: address,
+        ]
+        if token.isEmpty {
+            var query = item
+            query[kSecReturnData as String] = true
+            var value: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &value)
+            if status == errSecItemNotFound { throw Failure.pairingRequired }
+            guard status == errSecSuccess, let data = value as? Data else { throw Failure.keychain }
+            token = String(decoding: data, as: UTF8.self)
+        }
+#endif
+        guard let client = AudioStreamClient(address: address, token: token, transcribe: true) else {
+            throw Failure.pairingRequired
+        }
+#if os(iOS)
+        if launchToken?.isEmpty == false {
+            let attributes: [String: Any] = [
+                kSecValueData as String: Data(token.utf8),
+                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            ]
+            var status = SecItemUpdate(item as CFDictionary, attributes as CFDictionary)
+            if status == errSecItemNotFound {
+                let newItem = item.merging(attributes) { _, value in value }
+                status = SecItemAdd(newItem as CFDictionary, nil)
+            }
+            guard status == errSecSuccess else { throw Failure.keychain }
+        }
+#endif
+        return client
+    }
+}
+#endif
+
+struct SpeechUpdate: Decodable, Sendable {
+    enum Kind: String, Decodable, Sendable { case partial, final }
+    let kind: Kind
+    let text: String
+}
+
+struct LiveTranscript {
+    private(set) var confirmed = ""
+    private(set) var draft = ""
+    var isEmpty: Bool { confirmed.isEmpty && draft.isEmpty }
+
+    mutating func apply(_ update: SpeechUpdate) {
+        switch update.kind {
+        case .partial:
+            draft = update.text
+        case .final:
+            draft = ""
+            if !update.text.isEmpty {
+                if !confirmed.isEmpty { confirmed += " " }
+                confirmed += update.text
+            }
+        }
+    }
+
+    mutating func discardDraft() { draft = "" }
+}
+
 struct AudioStreamClient: Sendable {
     private let request: URLRequest
+    let transcribe: Bool
 
 #if DEBUG
-    init?(address: String, token: String) {
+    init?(address: String, token: String, transcribe: Bool = false) {
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard token.wholeMatch(of: /[0-9a-f]{32}/) != nil,
               var parts = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -19,6 +127,8 @@ struct AudioStreamClient: Sendable {
         guard let url = parts.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        self.transcribe = transcribe
+        if transcribe { request.setValue("bg-BG", forHTTPHeaderField: "X-Transcription") }
         self.request = request
     }
 
@@ -32,7 +142,8 @@ struct AudioStreamClient: Sendable {
 
     @concurrent
     func send(_ audio: AsyncStream<[Float]>, sampleRate: Double,
-              onReceipt: @MainActor @Sendable (Int) -> Void) async throws {
+              onReceipt: @MainActor @Sendable (Int) -> Void,
+              onTranscript: @MainActor @Sendable (SpeechUpdate) -> Void = { _ in }) async throws {
         guard let input = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
               let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
                                          channels: 1, interleaved: false),
@@ -42,7 +153,7 @@ struct AudioStreamClient: Sendable {
 
         let session = URLSession(configuration: .ephemeral)
         let socket = session.webSocketTask(with: request)
-        socket.maximumMessageSize = 64
+        socket.maximumMessageSize = 64 * 1024
         defer {
             socket.cancel(with: .normalClosure, reason: nil)
             session.invalidateAndCancel()
@@ -54,19 +165,40 @@ struct AudioStreamClient: Sendable {
                 try Task.checkCancellation()
                 let pcm = try encode(samples, using: converter)
                 guard !pcm.isEmpty else { continue }
-                try await socket.send(.data(pcm))
                 total += pcm.count
-                guard case let .string(reply) = try await socket.receive(), reply == String(total) else {
-                    throw Failure.invalidReceipt
-                }
+                try await exchange(.data(pcm), expecting: String(total), over: socket, onTranscript: onTranscript)
                 await onReceipt(total)
+            }
+            try Task.checkCancellation()
+            if transcribe {
+                try await exchange(.string("stop"), expecting: "done", over: socket, onTranscript: onTranscript)
             }
         } onCancel: {
             socket.cancel(with: .goingAway, reason: nil)
         }
     }
 
-    private enum Failure: Error { case conversion, invalidReceipt }
+    enum Failure: Error { case conversion, invalidReceipt, speechUnavailable }
+
+    private func exchange(_ message: URLSessionWebSocketTask.Message, expecting expected: String,
+                          over socket: URLSessionWebSocketTask,
+                          onTranscript: @MainActor @Sendable (SpeechUpdate) -> Void) async throws {
+        do {
+            try await socket.send(message)
+            while true {
+                try Task.checkCancellation()
+                guard case let .string(reply) = try await socket.receive() else { throw Failure.invalidReceipt }
+                if reply == expected { return }
+                guard transcribe,
+                      let update = try? JSONDecoder().decode(SpeechUpdate.self, from: Data(reply.utf8)),
+                      update.text.utf8.count <= 8192 else { throw Failure.invalidReceipt }
+                await onTranscript(update)
+            }
+        } catch {
+            if socket.closeCode == .internalServerError { throw Failure.speechUnavailable }
+            throw error
+        }
+    }
 
     // Keep resampling state across taps. Feed each sample once, even if the
     // converter requests the input in several smaller pieces.

@@ -10,36 +10,44 @@ final class MicrophoneCapture {
     private(set) var level = 0.0
     private(set) var message: String?
     private(set) var receivedBytes: Int?
+    private(set) var transcript = LiveTranscript()
+    private(set) var isFinishing = false
 
     private var startTask: Task<Void, Never>?
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     @ObservationIgnored private var uploadTask: Task<Void, Never>?
+    @ObservationIgnored private var speechInput: AsyncStream<[Float]>.Continuation?
+    @ObservationIgnored private var finishTimeout: Task<Void, Never>?
     @ObservationIgnored private var levelsContinuation: AsyncStream<Double>.Continuation?
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var configurationObserver: (id: UUID, token: NSObjectProtocol)?
+#if DEBUG
+    @ObservationIgnored private let transcription = Task { try await DevelopmentBackend.transcription() }
+#endif
 
     var isStarting: Bool { startTask != nil }
 
     func start() {
-        start(stream: nil)
-    }
-
-#if DEBUG
-    func startStreaming(address: String, token: String) {
-        guard let stream = AudioStreamClient(address: address, token: token) else {
-            message = String(localized: "Провери локалния адрес на Mac и ключа от 32 знака.")
-            return
-        }
-        start(stream: stream)
-    }
-#endif
-
-    private func start(stream: AudioStreamClient?) {
-        guard !isStarting, !isRecording else { return }
+        guard !isStarting, !isRecording, !isFinishing else { return }
         message = nil
         receivedBytes = nil
 
         startTask = Task { [weak self] in
+#if DEBUG
+            guard let transcription = self?.transcription else { return }
+            let stream: AudioStreamClient
+            do {
+                stream = try await transcription.value
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.startTask = nil
+                self?.message = error.localizedDescription
+                return
+            }
+            guard !Task.isCancelled else { return }
+#else
+            let stream: AudioStreamClient? = nil
+#endif
             let granted = await AVAudioApplication.requestRecordPermission()
             guard !Task.isCancelled, let self else { return }
             startTask = nil
@@ -58,11 +66,45 @@ final class MicrophoneCapture {
         }
     }
 
+    // User Stop drains already captured frames. Interruptions cancel immediately.
+    func finish() {
+        guard !isFinishing else { return }
+        guard let speechInput else { return stop() }
+        isFinishing = true
+        stopEngine()
+        speechInput.finish()
+        finishTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, let self else { return }
+            stop()
+            message = String(localized: "Времето за изчакване изтече. Последните думи може да липсват.")
+        }
+    }
+
     func stop() {
         startTask?.cancel()
         startTask = nil
         uploadTask?.cancel()
+        clearUpload()
+        stopEngine()
+    }
+
+    func interrupt() {
+        guard isStarting || isRecording || isFinishing else { return }
+        stop()
+        message = String(localized: "Записът беше прекъснат. Стартирай го отново.")
+    }
+
+    private func clearUpload() {
+        finishTimeout?.cancel()
+        finishTimeout = nil
+        speechInput = nil
+        transcript.discardDraft()
+        isFinishing = false
         uploadTask = nil
+    }
+
+    private func stopEngine() {
         guard let engine else { return }
 
         if let configurationObserver {
@@ -92,8 +134,7 @@ final class MicrophoneCapture {
             .compactMap { $0.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt }
         for await type in interruptionTypes {
             if type == AVAudioSession.InterruptionType.began.rawValue, isRecording {
-                stop()
-                message = String(localized: "Записът беше прекъснат. Стартирай го отново.")
+                interrupt()
             }
         }
     }
@@ -153,21 +194,35 @@ final class MicrophoneCapture {
         }
         configurationObserver = (observationID, token)
         try engine.start()
+        transcript = LiveTranscript()
         isRecording = true
 
         if let stream, let audio {
             receivedBytes = 0
+            if stream.transcribe { speechInput = audio.continuation }
             let sampleRate = format.sampleRate
             uploadTask = Task { [weak self] in
                 do {
-                    try await stream.send(audio.stream, sampleRate: sampleRate) { [weak self] bytes in
+                    try await stream.send(audio.stream, sampleRate: sampleRate, onReceipt: { [weak self] bytes in
                         guard !Task.isCancelled else { return }
                         self?.receivedBytes = bytes
+                    }, onTranscript: { [weak self] update in
+                        guard !Task.isCancelled else { return }
+                        self?.transcript.apply(update)
+                    })
+                    guard !Task.isCancelled, let self else { return }
+                    clearUpload()
+                    if stream.transcribe && transcript.confirmed.isEmpty {
+                        message = String(localized: "Не беше разпозната реч.")
                     }
                 } catch {
                     guard !Task.isCancelled, let self else { return }
                     stop()
-                    message = String(localized: "Предаването спря. Провери адреса, ключа и Wi-Fi мрежата.")
+                    if case AudioStreamClient.Failure.speechUnavailable = error {
+                        message = String(localized: "Azure Speech е недостъпен. Провери настройките на бекенда.")
+                    } else {
+                        message = String(localized: "Няма връзка с Mac. Провери бекенда, Wi-Fi и достъпа до локалната мрежа.")
+                    }
                 }
             }
         }

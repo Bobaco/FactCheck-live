@@ -1,7 +1,8 @@
 // !$*UTF8*$!
 {
 	archiveVersion = 1;
-	classes = {};
+	classes = {
+	};
 	objectVersion = 56;
 	objects = {
 
@@ -32,7 +33,8 @@
 		FAC100000000000000000006 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -81,8 +83,10 @@
 				FAC100000000000000000006 /* Frameworks */,
 				FAC10000000000000000000C /* Resources */,
 			);
-			buildRules = ();
-			dependencies = ();
+			buildRules = (
+			);
+			dependencies = (
+			);
 			name = FactCheckLive;
 			productName = FactCheckLive;
 			productReference = FAC100000000000000000005 /* FactCheckLive.app */;
@@ -100,7 +104,10 @@
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
-			knownRegions = (en, Base);
+			knownRegions = (
+				en,
+				Base,
+			);
 			mainGroup = FAC100000000000000000007;
 			productRefGroup = FAC100000000000000000009 /* Products */;
 			projectDirPath = "";
@@ -115,7 +122,8 @@
 		FAC10000000000000000000C /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (
+			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
@@ -142,6 +150,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = FAC100000000000000000015 /* App.xcconfig */;
 			buildSettings = {
+				DEVELOPMENT_TEAM = 976SLUWL4C;
 				ENABLE_TESTABILITY = YES;
 				INFOPLIST_FILE = "Debug-Info.plist";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
@@ -153,18 +162,21 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = FAC100000000000000000015 /* App.xcconfig */;
 			buildSettings = {
+				DEVELOPMENT_TEAM = 976SLUWL4C;
 				SWIFT_COMPILATION_MODE = wholemodule;
 			};
 			name = Release;
 		};
 		FAC100000000000000000013 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			buildSettings = {};
+			buildSettings = {
+			};
 			name = Debug;
 		};
 		FAC100000000000000000014 /* Release */ = {
 			isa = XCBuildConfiguration;
-			buildSettings = {};
+			buildSettings = {
+			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */

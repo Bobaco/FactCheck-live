@@ -14,3 +14,6 @@ SDKROOT = iphoneos
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator
 SWIFT_VERSION = 6.0
 TARGETED_DEVICE_FAMILY = 1
+
+// Local.xcconfig sets FACTCHECK_MAC_HOST for physical devices. Keep credentials out of build settings.
+#include? "Local.xcconfig"

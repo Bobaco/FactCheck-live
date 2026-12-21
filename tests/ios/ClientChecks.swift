@@ -2,7 +2,7 @@ import Foundation
 
 @main
 struct ClientChecks {
-    static func main() throws {
+    static func main() async throws {
         let payload = Data("""
         {
           "id": "46163d17-9992-4630-a932-c5b0d7bc4bb2",
@@ -18,6 +18,39 @@ struct ClientChecks {
 
         let token = String(repeating: "a", count: 32)
         let local = "http://mac.local:3000"
+        precondition(DevelopmentBackend.deviceAddress(host: "mac.local") == local)
+        precondition(DevelopmentBackend.deviceAddress(host: nil).isEmpty)
+        let recording = try await DevelopmentBackend.transcription(address: local, launchToken: token)
+        precondition(recording.transcribe)
+        do {
+            _ = try await DevelopmentBackend.transcription(address: "", launchToken: token)
+            preconditionFailure("A missing host must be reported separately from a missing credential")
+        } catch DevelopmentBackend.Failure.missingHost {}
+        let invalid: [(String, String?)] = [(local, nil), (local, ""), (local, "bad"), ("http://example.org", token)]
+        for (address, credential) in invalid {
+            do {
+                _ = try await DevelopmentBackend.transcription(address: address, launchToken: credential)
+                preconditionFailure("An unconfigured recording must fail before using the microphone")
+            } catch DevelopmentBackend.Failure.pairingRequired {}
+        }
+        let transport = AudioStreamClient(address: local, token: token)
+        precondition(transport?.transcribe == false)
+        let speech = AudioStreamClient(address: local, token: token, transcribe: true)
+        precondition(speech?.transcribe == true)
+        var transcript = LiveTranscript()
+        precondition(transcript.isEmpty)
+        transcript.apply(SpeechUpdate(kind: .partial, text: "Не"))
+        precondition(!transcript.isEmpty)
+        transcript.apply(SpeechUpdate(kind: .partial, text: "Не е"))
+        precondition(transcript.confirmed.isEmpty && transcript.draft == "Не е")
+        let final = Data(#"{"kind":"final","text":"Не е 15%."}"#.utf8)
+        transcript.apply(try JSONDecoder().decode(SpeechUpdate.self, from: final))
+        precondition(transcript.confirmed == "Не е 15%." && transcript.draft.isEmpty)
+        transcript.apply(SpeechUpdate(kind: .final, text: "Пет са."))
+        transcript.apply(SpeechUpdate(kind: .partial, text: "Незавършено"))
+        transcript.discardDraft()
+        precondition(!transcript.isEmpty)
+        precondition(transcript.confirmed == "Не е 15%. Пет са." && transcript.draft.isEmpty)
         let client = try FixtureChecksClient(address: local)
         precondition(client.baseURL.absoluteString == local)
         precondition(AudioStreamClient(address: local, token: token) != nil)
