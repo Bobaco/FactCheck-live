@@ -165,15 +165,13 @@ struct AudioStreamClient: Sendable {
                 try Task.checkCancellation()
                 let pcm = try encode(samples, using: converter)
                 guard !pcm.isEmpty else { continue }
-                try await socket.send(.data(pcm))
                 total += pcm.count
-                try await receive(until: String(total), from: socket, onTranscript: onTranscript)
+                try await exchange(.data(pcm), expecting: String(total), over: socket, onTranscript: onTranscript)
                 await onReceipt(total)
             }
             try Task.checkCancellation()
             if transcribe {
-                try await socket.send(.string("stop"))
-                try await receive(until: "done", from: socket, onTranscript: onTranscript)
+                try await exchange(.string("stop"), expecting: "done", over: socket, onTranscript: onTranscript)
             }
         } onCancel: {
             socket.cancel(with: .goingAway, reason: nil)
@@ -182,9 +180,11 @@ struct AudioStreamClient: Sendable {
 
     enum Failure: Error { case conversion, invalidReceipt, speechUnavailable }
 
-    private func receive(until expected: String, from socket: URLSessionWebSocketTask,
-                         onTranscript: @MainActor @Sendable (SpeechUpdate) -> Void) async throws {
+    private func exchange(_ message: URLSessionWebSocketTask.Message, expecting expected: String,
+                          over socket: URLSessionWebSocketTask,
+                          onTranscript: @MainActor @Sendable (SpeechUpdate) -> Void) async throws {
         do {
+            try await socket.send(message)
             while true {
                 try Task.checkCancellation()
                 guard case let .string(reply) = try await socket.receive() else { throw Failure.invalidReceipt }

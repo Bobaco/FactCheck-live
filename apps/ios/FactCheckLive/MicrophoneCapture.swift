@@ -68,6 +68,7 @@ final class MicrophoneCapture {
 
     // User Stop drains already captured frames. Interruptions cancel immediately.
     func finish() {
+        guard !isFinishing else { return }
         guard let speechInput else { return stop() }
         isFinishing = true
         stopEngine()
