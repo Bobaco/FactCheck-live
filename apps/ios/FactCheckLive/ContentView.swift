@@ -17,7 +17,7 @@ struct ContentView: View {
                 let transcript = microphone.transcript
                 let listening = microphone.isRecording && (microphone.receivedBytes ?? 0) > 0
                 if listening || !transcript.isEmpty {
-                    Section("Разпознат текст") {
+                    Section {
                         if transcript.isEmpty {
                             Text("Говори на български. Текстът ще се появи тук.")
                                 .foregroundStyle(.secondary)
@@ -27,6 +27,14 @@ struct ContentView: View {
                         }
                         if !transcript.draft.isEmpty {
                             Text(transcript.draft).foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("Разпознат текст")
+                    } footer: {
+                        if microphone.savesTranscript {
+                            Text("Mac запазва само потвърдения текст.")
+                        } else {
+                            Text("Текстът не се запазва. Виждаш го само тук.")
                         }
                     }
                 }
@@ -80,7 +88,7 @@ struct ContentView: View {
             } else {
 #if DEBUG
                 Button("Започни запис", systemImage: "mic.fill", action: microphone.start)
-                Text("Mac изпраща звука до Azure Speech. Използвай доверена Wi-Fi мрежа.")
+                Text("Mac изпраща звука до Azure Speech и при включена база данни запазва разпознатия текст. Използвай доверена Wi-Fi мрежа.")
                     .foregroundStyle(.secondary)
 #else
                 Button("Тествай микрофона", systemImage: "mic.fill", action: microphone.start)
