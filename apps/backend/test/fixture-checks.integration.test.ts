@@ -7,6 +7,7 @@ import { escapeIdentifier, Pool } from 'pg';
 import { PgBoss } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
+import { setupOpenApi } from '../src/openapi.js';
 import { FIXTURE_QUEUE } from '../src/fixture-checks/fixture-checks.service.js';
 
 const serverUrl = process.env.FIXTURE_TEST_DATABASE_URL;
@@ -22,6 +23,7 @@ describe.skipIf(!serverUrl)('queued fixture checks against PostgreSQL', () => {
 
   async function startApp() {
     app = await NestFactory.create(AppModule.withFixtureChecks(connectionString), { logger: false });
+    setupOpenApi(app, 'test');
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
     const missingCheck = endpoint(randomUUID());
@@ -55,6 +57,18 @@ describe.skipIf(!serverUrl)('queued fixture checks against PostgreSQL', () => {
     }
   }, 15_000);
 
+  test('publishes the enabled fixture operations and their HTTP contracts', async () => {
+    const response = await fetch(new URL('/openapi.json', baseUrl));
+    const document = await response.json();
+    const path = document.paths['/fixtures/checks/{id}'];
+    expect(path.put.parameters).toMatchObject([{ name: 'id', in: 'path', required: true }]);
+    expect(Object.keys(path.put.responses)).toEqual(['200', '201', '400', '404', '429', '503']);
+    expect(path.get.responses[200].content['application/json'].schema.$ref)
+      .toBe('#/components/schemas/FixtureCheck');
+    expect(document.components.schemas.FixtureCheck.properties.status.enum)
+      .toEqual(['pending', 'completed', 'failed']);
+  });
+
   test('deduplicates concurrent submissions and serves the same verdict after restart', async () => {
     const id = randomUUID();
     const responses = await Promise.all([
@@ -62,8 +76,8 @@ describe.skipIf(!serverUrl)('queued fixture checks against PostgreSQL', () => {
       fetch(endpoint(id), { method: 'PUT' }),
     ]);
 
+    expect(responses.map(r => r.status).sort()).toEqual([200, 201]);
     for (const response of responses) {
-      expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ id, mode: 'fixture' });
     }
 
@@ -123,7 +137,7 @@ describe.skipIf(!serverUrl)('queued fixture checks against PostgreSQL', () => {
       `);
 
       const submitted = await fetch(endpoint(id), { method: 'PUT' });
-      expect(submitted.status).toBe(200);
+      expect(submitted.status).toBe(201);
       await expect.poll(async () => {
         const [job] = await queue?.findJobs(FIXTURE_QUEUE, { id }) ?? [];
         return job?.state;
@@ -193,12 +207,12 @@ describe.skipIf(!serverUrl)('queued fixture checks against PostgreSQL', () => {
         status: (await fetch(endpoint(id), { method: 'PUT' })).status,
       })));
 
-      expect(responses.map(({ status }) => status).sort()).toEqual([200, 429]);
+      expect(responses.map(({ status }) => status).sort()).toEqual([201, 429]);
       for (const { id, status } of responses) {
-        const accepted = status === 200;
+        const accepted = status === 201;
         expect(await queue?.findJobs(FIXTURE_QUEUE, { id })).toHaveLength(accepted ? 1 : 0);
         expect((await fetch(endpoint(id))).status).toBe(accepted ? 200 : 404);
-        expect((await fetch(endpoint(id), { method: 'PUT' })).status).toBe(status);
+        expect((await fetch(endpoint(id), { method: 'PUT' })).status).toBe(accepted ? 200 : 429);
       }
 
       const { rows } = await control.query('SELECT count(*)::integer AS total FROM fixture_checks');

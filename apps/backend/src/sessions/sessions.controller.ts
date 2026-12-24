@@ -1,7 +1,8 @@
 import {
   Controller, Headers, HttpCode, Inject, NotFoundException, Optional, Param,
-  ParseUUIDPipe, Post, UnauthorizedException,
+  ParseUUIDPipe, Post, Res, UnauthorizedException,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse } from '@nestjs/swagger';
 import { audioOwner } from '../audio/audio-access.js';
 import { SessionStore } from './session-store.js';
 import { SessionStreams } from './session-streams.js';
@@ -12,6 +13,9 @@ function requireOwner(authorization?: string) {
   return owner;
 }
 
+@ApiBearerAuth()
+@ApiResponse({ status: 401, description: 'Missing or invalid pairing token' })
+@ApiResponse({ status: 503, description: 'Session storage unavailable' })
 @Controller('v1/sessions')
 export class SessionsController {
   constructor(
@@ -21,15 +25,31 @@ export class SessionsController {
 
   // Without DATABASE_URL the development client can still transcribe without history.
   @Post()
-  @HttpCode(200)
-  async start(@Headers('authorization') authorization?: string) {
+  @ApiOperation({ summary: 'Start a recording session', description: 'Send the returned ID as X-Session-Id on /v1/audio. Omit the header when the ID is null.' })
+  @ApiResponse({ status: 201, description: 'Session created', schema: {
+    type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } },
+  } })
+  @ApiResponse({ status: 200, description: 'Transcription only. Storage is disabled.', schema: {
+    type: 'object', required: ['id'], properties: { id: { type: 'string', nullable: true, enum: [null] } },
+  } })
+  async start(
+    @Res({ passthrough: true }) response: { status(code: number): void },
+    @Headers('authorization') authorization?: string,
+  ) {
     const owner = requireOwner(authorization);
-    return { id: this.store ? await this.store.start(owner) : null };
+    if (this.store) return { id: await this.store.start(owner) };
+    response.status(200);
+    return { id: null };
   }
 
   // The client drains the WebSocket first. Pending extraction jobs survive Stop.
   @Post(':id/stop')
   @HttpCode(204)
+  @ApiOperation({ summary: 'Stop a recording after the audio stream drains. Queued checks continue.' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'Recording session UUID v4' })
+  @ApiResponse({ status: 204, description: 'Stopped or already stopped' })
+  @ApiResponse({ status: 400, description: 'Invalid UUID v4' })
+  @ApiResponse({ status: 404, description: 'Session not found for this owner' })
   async stop(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Headers('authorization') authorization?: string,

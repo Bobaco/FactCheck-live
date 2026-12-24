@@ -1,15 +1,33 @@
-export interface FixtureResult {
-  verdict: 'SUPPORTED';
-  evidence: string;
-  explanation: string;
+import { ApiProperty } from '@nestjs/swagger';
+
+export class FixtureResult {
+  @ApiProperty({ enum: ['SUPPORTED'] })
+  declare verdict: 'SUPPORTED';
+
+  @ApiProperty()
+  declare evidence: string;
+
+  @ApiProperty()
+  declare explanation: string;
 }
 
-export interface FixtureCheck {
-  id: string;
-  mode: 'fixture';
-  transcript: string;
-  status: 'pending' | 'completed' | 'failed';
-  result: FixtureResult | null;
+const statuses = ['pending', 'completed', 'failed'] as const;
+
+export class FixtureCheck {
+  @ApiProperty({ format: 'uuid' })
+  declare id: string;
+
+  @ApiProperty({ enum: ['fixture'] })
+  declare mode: 'fixture';
+
+  @ApiProperty()
+  declare transcript: string;
+
+  @ApiProperty({ enum: [...statuses] })
+  declare status: typeof statuses[number];
+
+  @ApiProperty({ type: FixtureResult, nullable: true })
+  declare result: FixtureResult | null;
 }
 
 export const SAMPLE_TRANSCRIPT = 'Две плюс две е четири.';
