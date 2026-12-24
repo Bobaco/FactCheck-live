@@ -11,7 +11,8 @@ import { WebSocket } from 'ws';
 import { AppModule } from '../src/app.module.js';
 import { audioOwner } from '../src/audio/audio-access.js';
 import { SessionStreams } from '../src/sessions/session-streams.js';
-import { EXTRACTION_QUEUE, sessionDialect, SessionStore } from '../src/sessions/session-store.js';
+import { EXTRACTION_QUEUE } from '../src/claims/claim-worker.js';
+import { sessionDialect, SessionStore } from '../src/sessions/session-store.js';
 
 // Exercise the real transport and adapter, replacing only Microsoft's network SDK.
 const speech = vi.hoisted(() => ({

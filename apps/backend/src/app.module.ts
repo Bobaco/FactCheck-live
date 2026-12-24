@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
+import { openAIExtractor } from './claims/openai.js';
 import { audioToken } from './audio/audio-access.js';
 import { AudioStreamServer } from './audio/audio-stream.server.js';
 import { FixtureChecksController } from './fixture-checks/fixture-checks.controller.js';
@@ -17,12 +18,15 @@ export class AppModule {
   static development(databaseUrl?: string, fixtureUrl?: string): DynamicModule {
     const base: DynamicModule = fixtureUrl ? this.withFixtureChecks(fixtureUrl) : { module: AppModule };
     if (!audioToken()) return base;
+    const extract = databaseUrl && process.env.NODE_ENV !== 'test' && process.env.CLAIM_EXTRACTION_ENABLED === 'true'
+      ? openAIExtractor(process.env.OPENAI_API_KEY ?? '')
+      : undefined;
     return {
       module: AppModule,
       controllers: [...(base.controllers ?? []), SessionsController],
       providers: [
         ...(base.providers ?? []),
-        ...(databaseUrl ? [{ provide: SessionStore, useFactory: () => new SessionStore(databaseUrl) }] : []),
+        ...(databaseUrl ? [{ provide: SessionStore, useFactory: () => new SessionStore(databaseUrl, extract) }] : []),
       ],
     };
   }
