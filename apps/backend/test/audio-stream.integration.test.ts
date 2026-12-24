@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { Kysely, sql } from 'kysely';
 import { escapeIdentifier, Pool } from 'pg';
 import { PgBoss } from 'pg-boss';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
@@ -10,7 +11,7 @@ import { WebSocket } from 'ws';
 import { AppModule } from '../src/app.module.js';
 import { audioOwner } from '../src/audio/audio-access.js';
 import { SessionStreams } from '../src/sessions/session-streams.js';
-import { EXTRACTION_QUEUE, SessionStore } from '../src/sessions/session-store.js';
+import { EXTRACTION_QUEUE, sessionDialect, SessionStore } from '../src/sessions/session-store.js';
 
 // Exercise the real transport and adapter, replacing only Microsoft's network SDK.
 const speech = vi.hoisted(() => ({
@@ -254,6 +255,20 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
       await admin?.end();
     }
   }, 15_000);
+
+  test('discards a timed-out client before the next checkout', async () => {
+    const pool = new Pool({ connectionString, max: 1, query_timeout: 250 });
+    const database = new Kysely({ dialect: sessionDialect(pool) });
+    const pid = async () => (await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(database)).rows[0].pid;
+    try {
+      const original = await pid();
+      expect(await pid()).toBe(original);
+      await expect(sql`select pg_sleep(2)`.execute(database)).rejects.toThrow('Query read timeout');
+      expect(await pid()).not.toBe(original);
+    } finally {
+      await database.destroy();
+    }
+  });
 
   async function begin() {
     vi.stubEnv('AZURE_SPEECH_KEY', 'offline');

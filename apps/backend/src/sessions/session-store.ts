@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Logger, ServiceUnavailableException } from '@nestjs/common';
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Kysely, PostgresDialect, sql } from 'kysely';
+import type { PostgresCursor, PostgresPool, PostgresPoolClient, PostgresQueryResult } from 'kysely';
 import { Migrator } from 'kysely/migration';
 import { Pool } from 'pg';
 import { fromKysely, PgBoss } from 'pg-boss';
@@ -35,6 +36,28 @@ export interface Recording {
   streamId: string;
 }
 
+// pg rejects a read timeout while the query can still be active on the wire.
+export function sessionDialect(pool: PostgresPool) {
+  return new PostgresDialect({ pool: {
+    options: pool.options, Client: pool.Client, end: () => pool.end(),
+    async connect() {
+      const client: PostgresPoolClient = await pool.connect();
+      let discard = false;
+      function query<R>(sql: string, params: readonly unknown[]): Promise<PostgresQueryResult<R>>;
+      function query<R>(cursor: PostgresCursor<R>): PostgresCursor<R>;
+      function query<R>(input: string | PostgresCursor<R>, params: readonly unknown[] = []) {
+        if (discard) throw new Error('Session connection timed out');
+        if (typeof input !== 'string') return client.query(input);
+        return client.query<R>(input, params).catch(error => {
+          discard = error instanceof Error && error.message === 'Query read timeout';
+          throw error;
+        });
+      }
+      return { query, processID: client.processID, release: destroy => client.release(discard || destroy) };
+    },
+  } });
+}
+
 export class SessionStore implements OnModuleInit, OnModuleDestroy {
   private readonly db: Kysely<Database>;
   private readonly boss: PgBoss;
@@ -49,7 +72,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
     pool.on('acquire', client => client.on('error', connectionLost));
     pool.on('release', (_, client) => client.off('error', connectionLost));
     pool.on('error', connectionLost);
-    this.db = new Kysely({ dialect: new PostgresDialect({ pool }) });
+    this.db = new Kysely({ dialect: sessionDialect(pool) });
     this.boss = new PgBoss(config);
     this.boss.on('error', () => this.logger.error('Extraction queue error'));
   }
