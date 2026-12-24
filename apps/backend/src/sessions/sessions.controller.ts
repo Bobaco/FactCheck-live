@@ -4,6 +4,7 @@ import {
 } from '@nestjs/common';
 import { audioOwner } from '../audio/audio-access.js';
 import { SessionStore } from './session-store.js';
+import { SessionStreams } from './session-streams.js';
 
 function requireOwner(authorization?: string) {
   const owner = audioOwner(authorization);
@@ -13,7 +14,10 @@ function requireOwner(authorization?: string) {
 
 @Controller('v1/sessions')
 export class SessionsController {
-  constructor(@Optional() @Inject(SessionStore) private readonly store?: SessionStore) {}
+  constructor(
+    @Inject(SessionStreams) private readonly streams: SessionStreams,
+    @Optional() @Inject(SessionStore) private readonly store?: SessionStore,
+  ) {}
 
   // Without DATABASE_URL the development client can still transcribe without history.
   @Post()
@@ -31,6 +35,6 @@ export class SessionsController {
     @Headers('authorization') authorization?: string,
   ) {
     const owner = requireOwner(authorization);
-    if (!await this.store?.stop(owner, id)) throw new NotFoundException();
+    if (!await this.streams.stop(owner, id)) throw new NotFoundException();
   }
 }

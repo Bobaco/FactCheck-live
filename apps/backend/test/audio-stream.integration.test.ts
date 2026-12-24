@@ -324,16 +324,69 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
     }
   }, 15_000);
 
+  async function state(id: string) {
+    const result = await db.query(
+      'select stopped_at is not null as stopped, interrupted_at is not null as interrupted from recording_sessions where id = $1',
+      [id],
+    );
+    return result.rows[0];
+  }
+
+  test('bounds the write drain separately after speech completes', async () => {
+    const { url, id } = await begin();
+    const client = stream(url, id);
+    await once(client, 'open');
+    client.send(Buffer.alloc(3200));
+    await once(client, 'message');
+    client.send('stop');
+    await vi.waitFor(() => expect(speech.eof).toHaveBeenCalledOnce());
+    const lock = await db.connect();
+    try {
+      await lock.query('begin');
+      await lock.query('select id from recording_sessions where id = $1 for update', [id]);
+      const closed = once(client, 'close');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      speech.final('Забавена фраза.');
+      speech.stopped();
+      vi.advanceTimersByTime(5_000);
+      vi.useRealTimers();
+      expect((await closed)[0]).toBe(1011);
+    } finally {
+      vi.useRealTimers();
+      await lock.query('rollback');
+      lock.release();
+    }
+  });
+
+  test('REST Stop closes only its own stream, drains accepted finals and prevents reopening', async () => {
+    const { url, id } = await begin();
+    const client = stream(url, id.toUpperCase());
+    await once(client, 'open');
+    expect((await sessionRequest(url, `/${randomUUID()}/stop`)).status).toBe(404);
+    client.send(Buffer.alloc(3200));
+    await once(client, 'message');
+    const closed = once(client, 'close');
+    speech.final('Запазена фраза.');
+    expect((await sessionRequest(url, `/${id}/stop`)).status).toBe(204);
+    expect((await closed)[0]).toBe(1000);
+    expect(speech.close).toHaveBeenCalledOnce();
+    expect(await segments(id)).toMatchObject([{ text: 'Запазена фраза.' }]);
+    expect(await state(id)).toEqual({ stopped: true, interrupted: false });
+    await expect(once(stream(url, id), 'open')).rejects.toThrow('404');
+  });
+
   test('retains accepted phrases across disconnects when the next stream resets offsets', async () => {
     const { url, id } = await begin();
     for (const text of ['Първа фраза.', 'След прекъсването.']) {
       const client = stream(url, id.toUpperCase());
       await once(client, 'open');
+      expect(await state(id)).toEqual({ stopped: false, interrupted: false });
       client.send(Buffer.alloc(3200));
       await once(client, 'message');
       speech.final(text, 0);
       expect((await once(client, 'message'))[0].toString()).toBe(JSON.stringify({ kind: 'final', text }));
       client.terminate();
+      await expect.poll(() => state(id)).toEqual({ stopped: false, interrupted: true });
       await vi.waitFor(() => expect(speech.close).toHaveBeenCalledOnce());
       speech.close.mockClear();
     }

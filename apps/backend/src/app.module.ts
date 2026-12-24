@@ -6,11 +6,12 @@ import { FixtureChecksController } from './fixture-checks/fixture-checks.control
 import { FixtureChecksService } from './fixture-checks/fixture-checks.service.js';
 import { HealthController } from './health/health.controller.js';
 import { SessionStore } from './sessions/session-store.js';
+import { SessionStreams } from './sessions/session-streams.js';
 import { SessionsController } from './sessions/sessions.controller.js';
 
 @Module({
   controllers: [HealthController],
-  providers: [AudioStreamServer],
+  providers: [AudioStreamServer, SessionStreams],
 })
 export class AppModule {
   static development(databaseUrl?: string, fixtureUrl?: string): DynamicModule {

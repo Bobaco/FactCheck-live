@@ -7,6 +7,7 @@ import { Pool } from 'pg';
 import { fromKysely, PgBoss } from 'pg-boss';
 import type { FinalPhrase } from '../audio/azure-speech.js';
 import { up } from './migrations/create-sessions.js';
+import { up as markInterruptions } from './migrations/mark-interruptions.js';
 
 export const EXTRACTION_QUEUE = 'extract-claims';
 
@@ -15,6 +16,7 @@ interface Database {
     id: string;
     owner_id: string;
     stopped_at: Date | null;
+    interrupted_at: Date | null;
   };
   transcript_segments: {
     id: string;
@@ -62,7 +64,10 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
       // Fixtures can use the same local database with their own migration history.
       migrationTableName: 'session_migrations',
       migrationLockTableName: 'session_migration_lock',
-      provider: { getMigrations: async () => ({ '001_create_sessions': { up } }) },
+      provider: { getMigrations: async () => ({
+        '001_create_sessions': { up },
+        '002_mark_interruptions': { up: markInterruptions },
+      }) },
     }).migrateToLatest();
     if (error) throw error;
     await this.boss.start();
@@ -87,25 +92,31 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
     await this.requireReady();
     const id = randomUUID();
     await this.db.insertInto('recording_sessions')
-      .values({ id, owner_id: owner, stopped_at: null }).execute();
+      .values({ id, owner_id: owner, stopped_at: null, interrupted_at: null }).execute();
     return id;
   }
 
   async stop(owner: string, id: string) {
     await this.requireReady();
     const result = await this.db.updateTable('recording_sessions')
-      .set({ stopped_at: sql`coalesce(stopped_at, now())` })
+      .set({ stopped_at: sql`coalesce(stopped_at, now())`, interrupted_at: null })
       .where('id', '=', id).where('owner_id', '=', owner).executeTakeFirst();
     return result.numUpdatedRows === 1n;
   }
 
   async openStream(owner: string, sessionId: string): Promise<Recording | undefined> {
     await this.requireReady();
-    const session = await this.db.selectFrom('recording_sessions').select('id')
+    const session = await this.db.updateTable('recording_sessions').set({ interrupted_at: null })
       .where('id', '=', sessionId).where('owner_id', '=', owner)
-      .where('stopped_at', 'is', null).executeTakeFirst();
+      .where('stopped_at', 'is', null).returning('id').executeTakeFirst();
     // Offsets start at zero on each new Azure connection.
     if (session) return { owner, sessionId, streamId: randomUUID() };
+  }
+
+  async interrupt({ owner, sessionId }: Recording) {
+    await this.db.updateTable('recording_sessions').set({ interrupted_at: sql`now()` })
+      .where('id', '=', sessionId).where('owner_id', '=', owner)
+      .where('stopped_at', 'is', null).execute();
   }
 
   async append({ owner, sessionId, streamId }: Recording, phrase: FinalPhrase) {

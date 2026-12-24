@@ -5,6 +5,7 @@ import { HttpAdapterHost } from '@nestjs/core';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { SessionStore } from '../sessions/session-store.js';
+import { SessionStreams } from '../sessions/session-streams.js';
 import type { Recording } from '../sessions/session-store.js';
 import { audioOwner, audioToken } from './audio-access.js';
 import { openAzureSpeech } from './azure-speech.js';
@@ -30,6 +31,7 @@ export class AudioStreamServer implements OnApplicationBootstrap, OnModuleDestro
 
   constructor(
     @Inject(HttpAdapterHost) private readonly host: HttpAdapterHost,
+    @Inject(SessionStreams) private readonly streams: SessionStreams,
     @Optional() @Inject(SessionStore) private readonly sessions?: SessionStore,
   ) {}
 
@@ -53,11 +55,12 @@ export class AudioStreamServer implements OnApplicationBootstrap, OnModuleDestro
         const transcribe = req.headers['x-transcription'] === 'bg-BG';
         if (!transcribe || !this.sessions) return done(id === undefined, 400);
         if (typeof id !== 'string' || !sessionIdPattern.test(id)) return done(false, 400);
-        void this.sessions.openStream(owner, id).then(recording => {
+        if (server.clients.size) return done(false, 503);
+        void this.streams.open(owner, id, recording => {
           if (!recording) return done(false, 404);
           recordings.set(req, recording);
           done(true);
-        }, () => done(false, 503));
+        }).catch(() => done(false, 503));
       },
     });
     this.server = server;
@@ -109,10 +112,18 @@ export class AudioStreamServer implements OnApplicationBootstrap, OnModuleDestro
     };
     const idle = setTimeout(() => socket.terminate(), 10_000);
     const deadline = setTimeout(() => socket.close(1000, 'Time limit'), maxDurationSeconds * 1_000);
+    if (recording) {
+      this.streams.attach(recording, () => {
+        socket.close(1000, 'Session stopped');
+        speech?.close();
+        return pending;
+      });
+    }
     socket.once('close', () => {
       clearTimeout(idle);
       clearTimeout(deadline);
       speech?.close();
+      if (recording) this.streams.disconnect(recording, pending);
     });
 
     let totalBytes = 0;
@@ -161,7 +172,19 @@ export class AudioStreamServer implements OnApplicationBootstrap, OnModuleDestro
         try {
           speech ??= openAzureSpeech({
             transcript,
-            complete: () => { void pending.then(complete); },
+            complete: () => {
+              clearTimeout(idle);
+              clearTimeout(deadline);
+              // Azure is done. Only the outstanding database writes can delay "done".
+              const drain = setTimeout(() => {
+                writeFailed = true;
+                failed();
+              }, 5_000);
+              void pending.then(() => {
+                clearTimeout(drain);
+                if (!writeFailed) complete();
+              });
+            },
             failed,
           });
           speech.write(data);
