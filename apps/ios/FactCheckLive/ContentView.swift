@@ -88,7 +88,7 @@ struct ContentView: View {
             } else {
 #if DEBUG
                 Button("Започни запис", systemImage: "mic.fill", action: microphone.start)
-                Text("Mac изпраща звука до Azure Speech и при включена база данни запазва разпознатия текст. Използвай доверена Wi-Fi мрежа.")
+                Text("Mac изпраща звука до Azure Speech и при включена база данни запазва разпознатия текст. При включено извличане на твърдения текстът се изпраща до OpenAI. Използвай доверена Wi-Fi мрежа.")
                     .foregroundStyle(.secondary)
 #else
                 Button("Тествай микрофона", systemImage: "mic.fill", action: microphone.start)
