@@ -378,11 +378,21 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
     const lock = await db.connect();
     try {
       await lock.query('begin');
-      await lock.query('select id from recording_sessions where id = $1 for update', [id]);
+      const holder = await lock.query('select pg_backend_pid() as pid from recording_sessions where id = $1 for update', [id]);
       const closed = once(client, 'close');
       speech.final('Забавена фраза.');
+      await expect.poll(async () => {
+        const blocked = await db.query(`
+          select pid from pg_stat_activity
+          where datname = current_database() and pid <> pg_backend_pid()
+            and query ilike '%for update%' and $1 = any(pg_blocking_pids(pid))
+        `, [holder.rows[0].pid]);
+        return blocked.rowCount;
+      }, { timeout: 2_000 }).toBe(1);
       speech.stopped();
       expect((await closed)[0]).toBe(1011);
+      const unlocked = await db.query('select id from recording_sessions where id = $1 for update skip locked', [id]);
+      expect(unlocked.rowCount).toBe(0);
     } finally {
       await lock.query('rollback');
       lock.release();
