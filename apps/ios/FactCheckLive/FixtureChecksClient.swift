@@ -51,7 +51,7 @@ struct FixtureChecksClient: Sendable {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw Failure.invalidResponse }
-        guard response.statusCode == 200 else { throw Failure.unavailable }
+        guard response.statusCode == 200 || (method == "PUT" && response.statusCode == 201) else { throw Failure.unavailable }
 
         guard let check = try? JSONDecoder().decode(FixtureCheck.self, from: data),
               check.id == id, (check.status == .completed) == (check.result != nil) else {
