@@ -11,6 +11,7 @@ final class MicrophoneCapture {
     private(set) var message: String?
     private(set) var receivedBytes: Int?
     private(set) var transcript = LiveTranscript()
+    private(set) var savesTranscript = false
     private(set) var isFinishing = false
 
     private var startTask: Task<Void, Never>?
@@ -33,9 +34,9 @@ final class MicrophoneCapture {
         receivedBytes = nil
 
         startTask = Task { [weak self] in
+            let stream: AudioStreamClient?
 #if DEBUG
             guard let transcription = self?.transcription else { return }
-            let stream: AudioStreamClient
             do {
                 stream = try await transcription.value
             } catch {
@@ -46,19 +47,36 @@ final class MicrophoneCapture {
             }
             guard !Task.isCancelled else { return }
 #else
-            let stream: AudioStreamClient? = nil
+            stream = nil
 #endif
             let granted = await AVAudioApplication.requestRecordPermission()
             guard !Task.isCancelled, let self else { return }
-            startTask = nil
 
             guard granted else {
+                startTask = nil
                 message = String(localized: "Разреши достъпа до микрофона в Настройки.")
                 return
             }
 
+            let prepared: AudioStreamClient?
             do {
-                try beginCapture(stream: stream)
+                prepared = try await stream?.startingSession()
+            } catch {
+                guard !Task.isCancelled else { return }
+                startTask = nil
+                message = String(localized: "Сесията не стартира. Провери връзката с Mac и настройките на бекенда.")
+                return
+            }
+            var transferred = false
+            defer {
+                if !transferred, let prepared {
+                    Task { try? await SessionFinalizer.shared.finish(prepared) }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            startTask = nil
+            do {
+                transferred = try beginCapture(stream: prepared)
             } catch {
                 stop()
                 message = String(localized: "Микрофонът не може да стартира. Опитай отново.")
@@ -139,7 +157,7 @@ final class MicrophoneCapture {
         }
     }
 
-    private func beginCapture(stream: AudioStreamClient?) throws {
+    private func beginCapture(stream: AudioStreamClient?) throws -> Bool {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement)
         try session.setActive(true)
@@ -152,7 +170,7 @@ final class MicrophoneCapture {
               format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32 else {
             try session.setActive(false, options: .notifyOthersOnDeactivation)
             message = String(localized: "Няма достъпен микрофон.")
-            return
+            return false
         }
 
         let (levels, continuation) = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -195,6 +213,7 @@ final class MicrophoneCapture {
         configurationObserver = (observationID, token)
         try engine.start()
         transcript = LiveTranscript()
+        savesTranscript = stream?.sessionID != nil
         isRecording = true
 
         if let stream, let audio {
@@ -219,7 +238,9 @@ final class MicrophoneCapture {
                     guard !Task.isCancelled, let self else { return }
                     stop()
                     if case AudioStreamClient.Failure.speechUnavailable = error {
-                        message = String(localized: "Azure Speech е недостъпен. Провери настройките на бекенда.")
+                        message = String(localized: "Разпознаването или запазването на текста прекъсна. Провери бекенда.")
+                    } else if case AudioStreamClient.Failure.session = error {
+                        message = String(localized: "Записът спря, но Mac не потвърди края на сесията.")
                     } else {
                         message = String(localized: "Няма връзка с Mac. Провери бекенда, Wi-Fi и достъпа до локалната мрежа.")
                     }
@@ -233,5 +254,6 @@ final class MicrophoneCapture {
                 self?.level = peak
             }
         }
+        return true
     }
 }

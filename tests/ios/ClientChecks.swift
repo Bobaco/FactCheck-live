@@ -22,6 +22,52 @@ struct ClientChecks {
         precondition(DevelopmentBackend.deviceAddress(host: nil).isEmpty)
         let recording = try await DevelopmentBackend.transcription(address: local, launchToken: token)
         precondition(recording.transcribe)
+        let create = try recording.sessionRequest()
+        precondition(create.url?.absoluteString == "\(local)/v1/sessions")
+        precondition(create.httpMethod == "POST")
+        precondition(create.value(forHTTPHeaderField: "Authorization") == "Bearer \(token)")
+        let id = UUID()
+        let prepared = try recording.prepared(with: Data("{\"id\":\"\(id)\"}".utf8))
+        precondition(prepared.sessionID == id && recording.sessionID == nil)
+        let stop = try prepared.sessionRequest(stopping: id)
+        precondition(stop.url?.absoluteString == "\(local)/v1/sessions/\(id)/stop")
+        precondition(stop.httpMethod == "POST")
+        let transient = try recording.prepared(with: Data(#"{"id":null}"#.utf8))
+        precondition(transient.sessionID == nil)
+        let attempts = StopAttempts()
+        let finalizer = SessionFinalizer { request in
+            precondition(!Task.isCancelled && request.url == stop.url)
+            try await attempts.post()
+        }
+        try await finalizer.finish(transient)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await finalizer.finish(prepared)
+        }
+        do {
+            try await cancelled.value
+            preconditionFailure("Expected failed stop")
+        } catch AudioStreamClient.Failure.session {}
+        await finalizer.retry(for: recording)
+        await finalizer.retry(for: recording)
+        let count = await attempts.count
+        precondition(count == 2)
+
+        let other = try recording.prepared(with: Data("{\"id\":\"\(UUID())\"}".utf8))
+        let retries = StopAttempts()
+        let rotating = SessionFinalizer { request in
+            if request.url == stop.url { throw URLError(.timedOut) }
+            try await retries.post()
+        }
+        try? await rotating.finish(prepared)
+        try? await rotating.finish(other)
+        await rotating.retry(for: recording)
+        let first = await retries.count
+        precondition(first == 1)
+        await rotating.retry(for: recording)
+        let second = await retries.count
+        precondition(second == 2)
+        precondition((try? recording.prepared(with: Data("{}".utf8))) == nil)
         do {
             _ = try await DevelopmentBackend.transcription(address: "", launchToken: token)
             preconditionFailure("A missing host must be reported separately from a missing credential")
@@ -60,5 +106,13 @@ struct ClientChecks {
             precondition((try? FixtureChecksClient(address: address)) == nil)
             precondition(AudioStreamClient(address: address, token: token) == nil)
         }
+    }
+}
+
+private actor StopAttempts {
+    private(set) var count = 0
+    func post() throws {
+        count += 1
+        if count == 1 { throw URLError(.timedOut) }
     }
 }

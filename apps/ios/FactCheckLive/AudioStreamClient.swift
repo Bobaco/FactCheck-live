@@ -110,7 +110,8 @@ struct LiveTranscript {
 }
 
 struct AudioStreamClient: Sendable {
-    private let request: URLRequest
+    private var request: URLRequest
+    private(set) var sessionID: UUID?
     let transcribe: Bool
 
 #if DEBUG
@@ -140,10 +141,63 @@ struct AudioStreamClient: Sendable {
     }
 #endif
 
+    func sessionRequest(stopping id: UUID? = nil) throws -> URLRequest {
+        guard let url = request.url,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw Failure.session
+        }
+        parts.scheme = parts.scheme == "wss" ? "https" : "http"
+        parts.path = "/v1/sessions"
+        if let id { parts.path += "/\(id.uuidString)/stop" }
+        guard let endpoint = parts.url else { throw Failure.session }
+        var result = URLRequest(url: endpoint, timeoutInterval: 5)
+        result.httpMethod = "POST"
+        result.setValue(request.value(forHTTPHeaderField: "Authorization"), forHTTPHeaderField: "Authorization")
+        return result
+    }
+
+    // Prepare before starting the microphone so the initial audio buffer cannot overflow.
+    func startingSession() async throws -> Self {
+        guard transcribe else { return self }
+        await SessionFinalizer.shared.retry(for: self)
+        try Task.checkCancellation()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: sessionRequest())
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.session }
+        return try prepared(with: data)
+    }
+
+    func prepared(with data: Data) throws -> Self {
+        struct Session: Decodable {
+            let id: UUID?
+            enum Key: CodingKey { case id }
+            init(from decoder: Decoder) throws {
+                id = try decoder.container(keyedBy: Key.self).decode(UUID?.self, forKey: .id)
+            }
+        }
+        var stream = self
+        stream.sessionID = try JSONDecoder().decode(Session.self, from: data).id
+        stream.request.setValue(stream.sessionID?.uuidString, forHTTPHeaderField: "X-Session-Id")
+        return stream
+    }
+
     @concurrent
     func send(_ audio: AsyncStream<[Float]>, sampleRate: Double,
               onReceipt: @MainActor @Sendable (Int) -> Void,
               onTranscript: @MainActor @Sendable (SpeechUpdate) -> Void = { _ in }) async throws {
+        do {
+            try await upload(audio, sampleRate: sampleRate, onReceipt: onReceipt, onTranscript: onTranscript)
+        } catch {
+            try? await SessionFinalizer.shared.finish(self)
+            throw error
+        }
+        try await SessionFinalizer.shared.finish(self)
+    }
+
+    private func upload(_ audio: AsyncStream<[Float]>, sampleRate: Double,
+                        onReceipt: @MainActor @Sendable (Int) -> Void,
+                        onTranscript: @MainActor @Sendable (SpeechUpdate) -> Void) async throws {
         guard let input = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
               let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
                                          channels: 1, interleaved: false),
@@ -178,7 +232,7 @@ struct AudioStreamClient: Sendable {
         }
     }
 
-    enum Failure: Error { case conversion, invalidReceipt, speechUnavailable }
+    enum Failure: Error { case conversion, invalidReceipt, speechUnavailable, session }
 
     private func exchange(_ message: URLSessionWebSocketTask.Message, expecting expected: String,
                           over socket: URLSessionWebSocketTask,
@@ -235,5 +289,47 @@ struct AudioStreamClient: Sendable {
         guard result != .error, result != .endOfStream, cursor.withLock({ $0 }) == samples.count,
               let channel = pcm.int16ChannelData?[0] else { throw Failure.conversion }
         return Data(bytes: channel, count: Int(pcm.frameLength) * MemoryLayout<Int16>.size)
+    }
+}
+
+// Keep only IDs by backend. Retry with the current credentials on the next recording.
+actor SessionFinalizer {
+    static let shared = SessionFinalizer()
+    private var pending: [URL: [UUID]] = [:]
+    private let post: @Sendable (URLRequest) async throws -> Void
+
+    init(post: @escaping @Sendable (URLRequest) async throws -> Void = { request in
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let (_, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw AudioStreamClient.Failure.session }
+    }) {
+        self.post = post
+    }
+
+    func retry(for client: AudioStreamClient) async {
+        guard let url = try? client.sessionRequest().url, pending[url]?.isEmpty == false else { return }
+        // Try one per recording. A failed retry moves to the back of the queue.
+        let id = pending[url, default: []].removeFirst()
+        try? await stop(client, id: id, url: url)
+    }
+
+    func finish(_ client: AudioStreamClient) async throws {
+        guard let id = client.sessionID, let url = try client.sessionRequest().url else { return }
+        try await stop(client, id: id, url: url)
+    }
+
+    private func stop(_ client: AudioStreamClient, id: UUID, url: URL) async throws {
+        let request = try client.sessionRequest(stopping: id)
+        do {
+            // Cancellation of the microphone upload must not cancel the stop POST.
+            try await Task.detached { [post] in try await post(request) }.value
+            pending[url]?.removeAll { $0 == id }
+        } catch {
+            if pending[url]?.contains(id) != true { pending[url, default: []].append(id) }
+            throw AudioStreamClient.Failure.session
+        }
     }
 }

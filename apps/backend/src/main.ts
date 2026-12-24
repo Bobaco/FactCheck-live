@@ -2,11 +2,10 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
 
-const fixtureDatabaseUrl = process.env.NODE_ENV === 'production'
-  ? undefined
-  : process.env.FIXTURE_DATABASE_URL;
 const app = await NestFactory.create(
-  fixtureDatabaseUrl ? AppModule.withFixtureChecks(fixtureDatabaseUrl) : AppModule,
+  process.env.NODE_ENV === 'production'
+    ? AppModule
+    : AppModule.development(process.env.DATABASE_URL, process.env.FIXTURE_DATABASE_URL),
 );
 app.enableShutdownHooks();
 
