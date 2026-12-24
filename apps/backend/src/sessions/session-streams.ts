@@ -34,7 +34,7 @@ export class SessionStreams {
       if (this.active?.recording !== recording) return;
       this.active = undefined;
       await pending;
-      await this.store?.interrupt(recording);
+      await this.store?.setInterrupted(recording, true);
     }).catch(() => Logger.error(`Could not mark interrupted stream ${recording.streamId}`));
   }
 

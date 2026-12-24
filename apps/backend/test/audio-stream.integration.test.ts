@@ -8,7 +8,9 @@ import { PgBoss } from 'pg-boss';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { AppModule } from '../src/app.module.js';
-import { EXTRACTION_QUEUE } from '../src/sessions/session-store.js';
+import { audioOwner } from '../src/audio/audio-access.js';
+import { SessionStreams } from '../src/sessions/session-streams.js';
+import { EXTRACTION_QUEUE, SessionStore } from '../src/sessions/session-store.js';
 
 // Exercise the real transport and adapter, replacing only Microsoft's network SDK.
 const speech = vi.hoisted(() => ({
@@ -332,7 +334,40 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
     return result.rows[0];
   }
 
-  test('bounds the write drain separately after speech completes', async () => {
+  test('a lost append response cannot block the next recording', async () => {
+    const { url, id } = await begin();
+    if (!app) throw new Error('Missing test backend');
+    let release: () => void = () => {};
+    const stalled = new Promise<boolean>(resolve => { release = () => resolve(false); });
+    const append = vi.spyOn(app.get(SessionStore), 'append').mockReturnValueOnce(stalled);
+    const client = stream(url, id);
+    try {
+      await once(client, 'open');
+      client.send(Buffer.alloc(3200));
+      await once(client, 'message');
+      speech.final('Няма отговор.');
+      await vi.waitFor(() => expect(append).toHaveBeenCalledOnce());
+      client.send('stop');
+      await vi.waitFor(() => expect(speech.eof).toHaveBeenCalledOnce());
+      const closed = once(client, 'close');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      speech.stopped();
+      await vi.advanceTimersByTimeAsync(5_000);
+      vi.useRealTimers();
+      expect((await closed)[0]).toBe(1011);
+      await expect.poll(() => state(id)).toMatchObject({ interrupted: true });
+      const next = stream(url, id);
+      await once(next, 'open');
+      next.terminate();
+    } finally {
+      vi.useRealTimers();
+      release();
+      append.mockRestore();
+      client.terminate();
+    }
+  });
+
+  test('rolls back a locked append before the drain deadline', async () => {
     const { url, id } = await begin();
     const client = stream(url, id);
     await once(client, 'open');
@@ -345,18 +380,16 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
       await lock.query('begin');
       await lock.query('select id from recording_sessions where id = $1 for update', [id]);
       const closed = once(client, 'close');
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       speech.final('Забавена фраза.');
       speech.stopped();
-      vi.advanceTimersByTime(5_000);
-      vi.useRealTimers();
       expect((await closed)[0]).toBe(1011);
     } finally {
-      vi.useRealTimers();
       await lock.query('rollback');
       lock.release();
     }
-  });
+    await expect.poll(() => state(id)).toMatchObject({ interrupted: true });
+    expect(await segments(id)).toEqual([]);
+  }, 10_000);
 
   test('REST Stop closes only its own stream, drains accepted finals and prevents reopening', async () => {
     const { url, id } = await begin();
@@ -380,7 +413,7 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
     for (const text of ['Първа фраза.', 'След прекъсването.']) {
       const client = stream(url, id.toUpperCase());
       await once(client, 'open');
-      expect(await state(id)).toEqual({ stopped: false, interrupted: false });
+      await expect.poll(() => state(id)).toEqual({ stopped: false, interrupted: false });
       client.send(Buffer.alloc(3200));
       await once(client, 'message');
       speech.final(text, 0);
@@ -388,6 +421,11 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
       client.terminate();
       await expect.poll(() => state(id)).toEqual({ stopped: false, interrupted: true });
       await vi.waitFor(() => expect(speech.close).toHaveBeenCalledOnce());
+      // A verified handshake without an attached socket must not clear the gap.
+      const owner = audioOwner(`Bearer ${token}`);
+      if (!app || !owner) throw new Error('Missing test backend');
+      await app.get(SessionStreams).open(owner, id, recording => expect(recording).toBeDefined());
+      expect(await state(id)).toMatchObject({ interrupted: true });
       speech.close.mockClear();
     }
     expect(await segments(id)).toMatchObject([

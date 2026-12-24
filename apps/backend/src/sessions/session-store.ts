@@ -43,8 +43,12 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
 
   constructor(connectionString: string) {
     const config = { connectionString, connectionTimeoutMillis: 3_000 };
-    const pool = new Pool({ ...config, statement_timeout: 5_000 });
-    pool.on('error', () => this.logger.error('Session database connection lost'));
+    const pool = new Pool({ ...config, statement_timeout: 5_000, query_timeout: 6_000 });
+    // A transaction timeout can terminate a checked-out client before it returns to the pool.
+    const connectionLost = () => this.logger.error('Session database connection lost');
+    pool.on('acquire', client => client.on('error', connectionLost));
+    pool.on('release', (_, client) => client.off('error', connectionLost));
+    pool.on('error', connectionLost);
     this.db = new Kysely({ dialect: new PostgresDialect({ pool }) });
     this.boss = new PgBoss(config);
     this.boss.on('error', () => this.logger.error('Extraction queue error'));
@@ -106,26 +110,30 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
 
   async openStream(owner: string, sessionId: string): Promise<Recording | undefined> {
     await this.requireReady();
-    const session = await this.db.updateTable('recording_sessions').set({ interrupted_at: null })
+    const session = await this.db.selectFrom('recording_sessions').select('id')
       .where('id', '=', sessionId).where('owner_id', '=', owner)
-      .where('stopped_at', 'is', null).returning('id').executeTakeFirst();
+      .where('stopped_at', 'is', null).executeTakeFirst();
     // Offsets start at zero on each new Azure connection.
     if (session) return { owner, sessionId, streamId: randomUUID() };
   }
 
-  async interrupt({ owner, sessionId }: Recording) {
-    await this.db.updateTable('recording_sessions').set({ interrupted_at: sql`now()` })
+  async setInterrupted({ owner, sessionId }: Recording, interrupted: boolean) {
+    await this.db.updateTable('recording_sessions').set({ interrupted_at: interrupted ? sql`now()` : null })
       .where('id', '=', sessionId).where('owner_id', '=', owner)
       .where('stopped_at', 'is', null).execute();
   }
 
-  async append({ owner, sessionId, streamId }: Recording, phrase: FinalPhrase) {
+  async append({ owner, sessionId, streamId }: Recording, phrase: FinalPhrase, signal: AbortSignal) {
     return this.db.transaction().execute(async trx => {
+      signal.throwIfAborted();
+      // PostgreSQL 17 bounds the whole transaction, including locks and enqueue.
+      await sql`set local transaction_timeout = '3500ms'`.execute(trx);
       // Serialize sequence assignment and Stop, including across backend instances.
       await trx.selectFrom('recording_sessions').select('id')
         .where('id', '=', sessionId).where('owner_id', '=', owner)
         .where('stopped_at', 'is', null).forUpdate().executeTakeFirstOrThrow();
 
+      signal.throwIfAborted();
       const offset = String(phrase.offsetTicks);
       const duration = String(phrase.durationTicks);
       const existing = await trx.selectFrom('transcript_segments')
@@ -146,6 +154,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
         offset_ticks: offset, duration_ticks: duration, text: phrase.text,
       }).execute();
       const job = await this.boss.send(EXTRACTION_QUEUE, { segmentId: id }, { id, db: fromKysely(trx) });
+      signal.throwIfAborted();
       if (!job) throw new Error('Claim extraction could not be queued');
       return true;
     });

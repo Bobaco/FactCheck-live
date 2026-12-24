@@ -82,10 +82,28 @@ export class AudioStreamServer implements OnApplicationBootstrap, OnModuleDestro
   private receiveAudio(socket: WebSocket, transcribe: boolean, recording?: Recording) {
     let speech: SpeechStream | undefined;
     let ending = false;
-    let pending = Promise.resolve();
+    const writes = new AbortController();
     let backlog = 0;
     let writeFailed = false;
     const failed = () => socket.close(1011, 'Speech unavailable');
+    // Only a successful WebSocket upgrade reaches this point.
+    let pending = this.sessions && recording
+      ? this.sessions.setInterrupted(recording, false).catch(() => { writeFailed = true; failed(); })
+      : Promise.resolve();
+    // Stop, disconnect and speech completion share one deadline, even if a query never replies.
+    let draining: Promise<void> | undefined;
+    const drain = () => draining ??= new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        writeFailed = true;
+        writes.abort();
+        failed();
+        resolve();
+      }, 5_000);
+      void pending.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
     // Keep transcript events ordered without blocking PCM receipts on PostgreSQL.
     const transcript = (update: TranscriptUpdate) => {
       if (writeFailed || socket.readyState !== socket.OPEN) return;
@@ -94,7 +112,7 @@ export class AudioStreamServer implements OnApplicationBootstrap, OnModuleDestro
       pending = pending.then(async () => {
         if (writeFailed) return;
         if (recording && this.sessions && update.kind === 'final') {
-          if (!await this.sessions.append(recording, update)) return;
+          if (!await this.sessions.append(recording, update, writes.signal)) return;
         }
         if (socket.readyState === socket.OPEN) {
           socket.send(JSON.stringify({ kind: update.kind, text: update.text }));
@@ -116,14 +134,14 @@ export class AudioStreamServer implements OnApplicationBootstrap, OnModuleDestro
       this.streams.attach(recording, () => {
         socket.close(1000, 'Session stopped');
         speech?.close();
-        return pending;
+        return drain();
       });
     }
     socket.once('close', () => {
       clearTimeout(idle);
       clearTimeout(deadline);
       speech?.close();
-      if (recording) this.streams.disconnect(recording, pending);
+      if (recording) this.streams.disconnect(recording, drain());
     });
 
     let totalBytes = 0;
@@ -175,13 +193,7 @@ export class AudioStreamServer implements OnApplicationBootstrap, OnModuleDestro
             complete: () => {
               clearTimeout(idle);
               clearTimeout(deadline);
-              // Azure is done. Only the outstanding database writes can delay "done".
-              const drain = setTimeout(() => {
-                writeFailed = true;
-                failed();
-              }, 5_000);
-              void pending.then(() => {
-                clearTimeout(drain);
+              void drain().then(() => {
                 if (!writeFailed) complete();
               });
             },
