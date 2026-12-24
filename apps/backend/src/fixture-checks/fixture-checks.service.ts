@@ -101,14 +101,14 @@ export class FixtureChecksService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async submit(id: string): Promise<FixtureCheck | null> {
+  async submit(id: string) {
     this.requireReady();
-    await this.db.transaction().execute(async (trx) => {
+    const created = await this.db.transaction().execute(async (trx) => {
       // Share the admission lock across backend processes using this database.
       await sql`select pg_advisory_xact_lock(hashtext('factcheck.fixture_checks.admission'))`.execute(trx);
       const existing = await trx.selectFrom('fixture_checks').select('id')
         .where('id', '=', id).executeTakeFirst();
-      if (existing) return;
+      if (existing) return false;
 
       const capacityReached = await trx.selectFrom('fixture_checks').select('id')
         .offset(MAX_FIXTURE_CHECKS - 1).limit(1).executeTakeFirst();
@@ -122,9 +122,10 @@ export class FixtureChecksService implements OnModuleInit, OnModuleDestroy {
 
       const jobId = await this.boss.send(FIXTURE_QUEUE, null, { id, db: fromKysely(trx) });
       if (!jobId) throw new Error('Fixture check could not be queued');
+      return true;
     });
 
-    return this.get(id);
+    return { check: await this.get(id), created };
   }
 
   async get(id: string): Promise<FixtureCheck | null> {
