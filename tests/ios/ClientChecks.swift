@@ -52,6 +52,21 @@ struct ClientChecks {
         await finalizer.retry(for: recording)
         let count = await attempts.count
         precondition(count == 2)
+
+        let other = try recording.prepared(with: Data("{\"id\":\"\(UUID())\"}".utf8))
+        let retries = StopAttempts()
+        let rotating = SessionFinalizer { request in
+            if request.url == stop.url { throw URLError(.timedOut) }
+            try await retries.post()
+        }
+        try? await rotating.finish(prepared)
+        try? await rotating.finish(other)
+        await rotating.retry(for: recording)
+        let first = await retries.count
+        precondition(first == 1)
+        await rotating.retry(for: recording)
+        let second = await retries.count
+        precondition(second == 2)
         precondition((try? recording.prepared(with: Data("{}".utf8))) == nil)
         do {
             _ = try await DevelopmentBackend.transcription(address: "", launchToken: token)

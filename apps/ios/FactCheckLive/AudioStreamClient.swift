@@ -295,7 +295,7 @@ struct AudioStreamClient: Sendable {
 // Keep only IDs by backend. Retry with the current credentials on the next recording.
 actor SessionFinalizer {
     static let shared = SessionFinalizer()
-    private var pending: [URL: Set<UUID>] = [:]
+    private var pending: [URL: [UUID]] = [:]
     private let post: @Sendable (URLRequest) async throws -> Void
 
     init(post: @escaping @Sendable (URLRequest) async throws -> Void = { request in
@@ -310,7 +310,9 @@ actor SessionFinalizer {
     }
 
     func retry(for client: AudioStreamClient) async {
-        guard let url = try? client.sessionRequest().url, let id = pending[url]?.first else { return }
+        guard let url = try? client.sessionRequest().url, pending[url]?.isEmpty == false else { return }
+        // Try one per recording. A failed retry moves to the back of the queue.
+        let id = pending[url, default: []].removeFirst()
         try? await stop(client, id: id, url: url)
     }
 
@@ -324,9 +326,9 @@ actor SessionFinalizer {
         do {
             // Cancellation of the microphone upload must not cancel the stop POST.
             try await Task.detached { [post] in try await post(request) }.value
-            pending[url]?.remove(id)
+            pending[url]?.removeAll { $0 == id }
         } catch {
-            pending[url, default: []].insert(id)
+            if pending[url]?.contains(id) != true { pending[url, default: []].append(id) }
             throw AudioStreamClient.Failure.session
         }
     }
