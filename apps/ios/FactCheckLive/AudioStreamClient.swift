@@ -159,6 +159,8 @@ struct AudioStreamClient: Sendable {
     // Prepare before starting the microphone so the initial audio buffer cannot overflow.
     func startingSession() async throws -> Self {
         guard transcribe else { return self }
+        await SessionFinalizer.shared.retry(for: self)
+        try Task.checkCancellation()
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: sessionRequest())
@@ -184,6 +186,18 @@ struct AudioStreamClient: Sendable {
     func send(_ audio: AsyncStream<[Float]>, sampleRate: Double,
               onReceipt: @MainActor @Sendable (Int) -> Void,
               onTranscript: @MainActor @Sendable (SpeechUpdate) -> Void = { _ in }) async throws {
+        do {
+            try await upload(audio, sampleRate: sampleRate, onReceipt: onReceipt, onTranscript: onTranscript)
+        } catch {
+            try? await SessionFinalizer.shared.finish(self)
+            throw error
+        }
+        try await SessionFinalizer.shared.finish(self)
+    }
+
+    private func upload(_ audio: AsyncStream<[Float]>, sampleRate: Double,
+                        onReceipt: @MainActor @Sendable (Int) -> Void,
+                        onTranscript: @MainActor @Sendable (SpeechUpdate) -> Void) async throws {
         guard let input = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
               let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
                                          channels: 1, interleaved: false),
@@ -212,10 +226,6 @@ struct AudioStreamClient: Sendable {
             try Task.checkCancellation()
             if transcribe {
                 try await exchange(.string("stop"), expecting: "done", over: socket, onTranscript: onTranscript)
-                if let sessionID {
-                    let (_, response) = try await session.data(for: sessionRequest(stopping: sessionID))
-                    guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw Failure.session }
-                }
             }
         } onCancel: {
             socket.cancel(with: .goingAway, reason: nil)
@@ -279,5 +289,45 @@ struct AudioStreamClient: Sendable {
         guard result != .error, result != .endOfStream, cursor.withLock({ $0 }) == samples.count,
               let channel = pcm.int16ChannelData?[0] else { throw Failure.conversion }
         return Data(bytes: channel, count: Int(pcm.frameLength) * MemoryLayout<Int16>.size)
+    }
+}
+
+// Keep only IDs by backend. Retry with the current credentials on the next recording.
+actor SessionFinalizer {
+    static let shared = SessionFinalizer()
+    private var pending: [URL: Set<UUID>] = [:]
+    private let post: @Sendable (URLRequest) async throws -> Void
+
+    init(post: @escaping @Sendable (URLRequest) async throws -> Void = { request in
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let (_, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw AudioStreamClient.Failure.session }
+    }) {
+        self.post = post
+    }
+
+    func retry(for client: AudioStreamClient) async {
+        guard let url = try? client.sessionRequest().url, let id = pending[url]?.first else { return }
+        try? await stop(client, id: id, url: url)
+    }
+
+    func finish(_ client: AudioStreamClient) async throws {
+        guard let id = client.sessionID, let url = try client.sessionRequest().url else { return }
+        try await stop(client, id: id, url: url)
+    }
+
+    private func stop(_ client: AudioStreamClient, id: UUID, url: URL) async throws {
+        let request = try client.sessionRequest(stopping: id)
+        do {
+            // Cancellation of the microphone upload must not cancel the stop POST.
+            try await Task.detached { [post] in try await post(request) }.value
+            pending[url]?.remove(id)
+        } catch {
+            pending[url, default: []].insert(id)
+            throw AudioStreamClient.Failure.session
+        }
     }
 }

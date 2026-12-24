@@ -34,6 +34,24 @@ struct ClientChecks {
         precondition(stop.httpMethod == "POST")
         let transient = try recording.prepared(with: Data(#"{"id":null}"#.utf8))
         precondition(transient.sessionID == nil)
+        let attempts = StopAttempts()
+        let finalizer = SessionFinalizer { request in
+            precondition(!Task.isCancelled && request.url == stop.url)
+            try await attempts.post()
+        }
+        try await finalizer.finish(transient)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await finalizer.finish(prepared)
+        }
+        do {
+            try await cancelled.value
+            preconditionFailure("Expected failed stop")
+        } catch AudioStreamClient.Failure.session {}
+        await finalizer.retry(for: recording)
+        await finalizer.retry(for: recording)
+        let count = await attempts.count
+        precondition(count == 2)
         precondition((try? recording.prepared(with: Data("{}".utf8))) == nil)
         do {
             _ = try await DevelopmentBackend.transcription(address: "", launchToken: token)
@@ -73,5 +91,13 @@ struct ClientChecks {
             precondition((try? FixtureChecksClient(address: address)) == nil)
             precondition(AudioStreamClient(address: address, token: token) == nil)
         }
+    }
+}
+
+private actor StopAttempts {
+    private(set) var count = 0
+    func post() throws {
+        count += 1
+        if count == 1 { throw URLError(.timedOut) }
     }
 }

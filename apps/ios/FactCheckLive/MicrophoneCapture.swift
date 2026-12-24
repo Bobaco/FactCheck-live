@@ -67,10 +67,16 @@ final class MicrophoneCapture {
                 message = String(localized: "Сесията не стартира. Провери връзката с Mac и настройките на бекенда.")
                 return
             }
+            var transferred = false
+            defer {
+                if !transferred, let prepared {
+                    Task { try? await SessionFinalizer.shared.finish(prepared) }
+                }
+            }
             guard !Task.isCancelled else { return }
             startTask = nil
             do {
-                try beginCapture(stream: prepared)
+                transferred = try beginCapture(stream: prepared)
             } catch {
                 stop()
                 message = String(localized: "Микрофонът не може да стартира. Опитай отново.")
@@ -151,7 +157,7 @@ final class MicrophoneCapture {
         }
     }
 
-    private func beginCapture(stream: AudioStreamClient?) throws {
+    private func beginCapture(stream: AudioStreamClient?) throws -> Bool {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement)
         try session.setActive(true)
@@ -164,7 +170,7 @@ final class MicrophoneCapture {
               format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32 else {
             try session.setActive(false, options: .notifyOthersOnDeactivation)
             message = String(localized: "Няма достъпен микрофон.")
-            return
+            return false
         }
 
         let (levels, continuation) = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -248,5 +254,6 @@ final class MicrophoneCapture {
                 self?.level = peak
             }
         }
+        return true
     }
 }
