@@ -11,10 +11,18 @@ import { EXTRACTION_QUEUE, startClaimWorker } from '../claims/claim-worker.js';
 import type { ClaimSpan, ExtractClaims } from '../claims/extract-claims.js';
 import { up as addClaimStatistic } from './migrations/add-claim-statistic.js';
 import { up as createClaims } from './migrations/create-claims.js';
+import { up as createEurostatCache } from './migrations/create-eurostat-cache.js';
 import { up } from './migrations/create-sessions.js';
 import { up as markInterruptions } from './migrations/mark-interruptions.js';
 
 export interface Database {
+  eurostat_cache: {
+    url: string;
+    value: number | null;
+    flags: string | null;
+    updated_at: Date;
+    retrieved_at: Date;
+  };
   claims: ClaimSpan & { id: string; segment_id: string };
   recording_sessions: {
     id: string;
@@ -101,6 +109,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
         '002_mark_interruptions': { up: markInterruptions },
         '003_create_claims': { up: createClaims },
         '004_add_claim_statistic': { up: addClaimStatistic },
+        '005_create_eurostat_cache': { up: createEurostatCache },
       }) },
     }).migrateToLatest();
     if (error) throw error;

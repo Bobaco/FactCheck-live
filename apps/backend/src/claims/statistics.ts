@@ -4,6 +4,7 @@ export const indicators = [
     description: 'national annual unemployment rate, percent of the labour force',
     period: 'annual',
     unit: 'percent',
+    eurostat: { dataset: 'une_rt_a', unit: 'PC_ACT', age: 'Y15-74' },
     subject: /^(?:(?:нивото|равнището|процентът) на )?безработица(?:та)?\.? /u,
   },
   {
@@ -11,6 +12,7 @@ export const indicators = [
     description: 'total national population on January 1, exact number of persons',
     period: 'january_1',
     unit: 'persons',
+    eurostat: { dataset: 'demo_pjan', unit: 'NR', age: 'TOTAL' },
     subject: /^населението\.? /u,
   },
 ] as const;
