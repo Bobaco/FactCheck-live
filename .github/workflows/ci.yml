@@ -47,7 +47,7 @@ jobs:
       - run: npm run build
       - run: npm test
         env:
-          FIXTURE_TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/postgres
+          TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:5432/postgres
       - run: npm audit --omit=dev --audit-level=high
       - name: Save backend build for main
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -70,9 +70,9 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Check Swift fixtures
+      - name: Check Swift clients
         run: |
-          xcrun swiftc -swift-version 6 -D DEBUG apps/ios/FactCheckLive/{FixtureCheck,FixtureChecksClient,AudioStreamClient}.swift tests/ios/ClientChecks.swift -o "$RUNNER_TEMP/checks"
+          xcrun swiftc -swift-version 6 -D DEBUG apps/ios/FactCheckLive/AudioStreamClient.swift tests/ios/ClientChecks.swift -o "$RUNNER_TEMP/checks"
           "$RUNNER_TEMP/checks"
       - name: Build iOS without signing
         run: |

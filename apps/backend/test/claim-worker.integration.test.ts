@@ -4,10 +4,11 @@ import { PgBoss } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import { EXTRACTION_QUEUE, VERIFICATION_QUEUE } from '../src/claims/claim-worker.js';
 import type { ExtractClaims } from '../src/claims/extract-claims.js';
+import { retryExtraction } from '../src/claims/retry-extraction.js';
 import { SessionStore } from '../src/sessions/session-store.js';
 import type { Recording } from '../src/sessions/session-store.js';
 
-const serverUrl = process.env.FIXTURE_TEST_DATABASE_URL;
+const serverUrl = process.env.TEST_DATABASE_URL;
 
 describe.skipIf(!serverUrl)('queued claim extraction', () => {
   const name = 'claims_test_' + randomUUID().replaceAll('-', '');
@@ -87,6 +88,8 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     await store.stop(owner, stream.sessionId);
     await expect.poll(() => state(endId), wait).toBe('completed');
     expect(await state(privateId)).toBe('completed');
+    await queue.deleteJob(EXTRACTION_QUEUE, privateId);
+    expect(await retryExtraction(queue, privateId)).toBe(false);
     expect(extract.mock.calls.map(([context]) => context)).toEqual([
       ['Преди прекъсването.'], [first], [first, second],
     ]);
@@ -127,13 +130,76 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     expect(rows.rows).toEqual([{ quote, stopped_at: null }]);
   }, 20_000);
 
+  test('records and queues finals despite worker startup failure, then drains on restart', async () => {
+    await db.query(`
+      CREATE FUNCTION reject_verification_queue() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'test: verification unavailable';
+      END;
+      $$;
+      CREATE TRIGGER reject_verification_queue BEFORE INSERT ON pgboss.queue
+      FOR EACH ROW WHEN (NEW.name = 'verify-claims') EXECUTE FUNCTION reject_verification_queue();
+    `);
+    const quote = 'Инфлацията е 4%.';
+    const extract = vi.fn<ExtractClaims>(async () => ({ claims: [{ route: 'statistics', quote }] }));
+    let id: string;
+    try {
+      await restart(extract);
+      const stream = await open();
+      id = await append(stream, quote);
+      expect(await store.stop(owner, stream.sessionId)).toBe(true);
+      await restart();
+      expect(await state(id)).toBe('created');
+      expect(extract).not.toHaveBeenCalled();
+    } finally {
+      await db.query('DROP TRIGGER reject_verification_queue ON pgboss.queue');
+    }
+    await restart(extract);
+    await expect.poll(() => state(id), wait).toBe('completed');
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect((await db.query('select quote from claims where segment_id = $1', [id])).rows).toEqual([{ quote }]);
+  }, 20_000);
+
+  test.each(['failed', 'purged'])('manually retries a %s job and publishes just once', async status => {
+    const quote = 'Инфлацията е 6%.';
+    const unavailable = vi.fn<ExtractClaims>().mockRejectedValue(new Error('test outage'));
+    await restart(unavailable);
+    const stream = await open();
+    const id = await append(stream, quote);
+    await store.stop(owner, stream.sessionId);
+    await expect.poll(() => state(id), wait).toBe('failed');
+    expect(unavailable).toHaveBeenCalledTimes(3);
+
+    await restart();
+    if (status === 'purged') await queue.deleteJob(EXTRACTION_QUEUE, id);
+    expect(await retryExtraction(queue, id)).toBe(true);
+    const [job] = await queue.findJobs(EXTRACTION_QUEUE, { id });
+    expect(job.state).toBe(status === 'purged' ? 'created' : 'retry');
+    expect(job.retryLimit).toBe(status === 'purged' ? 0 : 3);
+    expect(await retryExtraction(queue, id)).toBe(false);
+    const extract = vi.fn<ExtractClaims>(async () => ({ claims: [{ route: 'statistics', quote }] }));
+    await restart(extract);
+    await expect.poll(() => state(id), wait).toBe('completed');
+    await queue.deleteJob(EXTRACTION_QUEUE, id);
+    expect(await retryExtraction(queue, id)).toBe(false);
+    expect(extract).toHaveBeenCalledTimes(1);
+    const result = await db.query('select id from claims where segment_id = $1', [id]);
+    expect(result.rows).toHaveLength(1);
+    expect(await queue.findJobs(VERIFICATION_QUEUE, { id: result.rows[0].id })).toHaveLength(1);
+  }, 25_000);
+
   test('missing verification queue rolls back claims and completion, then retries after restart', async () => {
     const quote = 'Инфлацията е 3%.';
-    const extract: ExtractClaims = async () => ({ claims: [{ route: 'statistics', quote }] });
+    const extract: ExtractClaims = async context => ({
+      claims: context.at(-1) === quote ? [{ route: 'statistics', quote }] : [],
+    });
     await restart(extract);
     const stream = await open();
+    // Session readiness no longer implies the worker finished creating its queues.
+    const first = await append(stream, 'Добър ден.');
+    await expect.poll(() => state(first), wait).toBe('completed');
     await queue.deleteQueue(VERIFICATION_QUEUE);
-    const id = await append(stream, quote);
+    const id = await append(stream, quote, 20);
     await expect.poll(() => state(id), wait).toBe('retry');
     expect((await db.query('select extracted_at from transcript_segments where id = $1', [id])).rows[0].extracted_at)
       .toBeNull();

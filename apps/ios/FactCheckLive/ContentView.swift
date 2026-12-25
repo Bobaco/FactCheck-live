@@ -5,8 +5,8 @@ struct ContentView: View {
     @State private var microphone = MicrophoneCapture()
 #if DEBUG
     @State private var showingSettings = false
-    @State private var viewModel = FixtureCheckViewModel()
-    @State private var runID: UUID?
+    private enum Connection { case idle, checking, connected, failed }
+    @State private var connection = Connection.idle
 #endif
 
     var body: some View {
@@ -60,13 +60,6 @@ struct ContentView: View {
             }
         }
         .onDisappear(perform: microphone.stop)
-#if DEBUG
-        .task(id: runID) {
-            guard runID != nil else { return }
-            defer { runID = nil }
-            await viewModel.run(address: DevelopmentBackend.defaultAddress)
-        }
-#endif
     }
 
     private var microphoneSection: some View {
@@ -114,28 +107,28 @@ struct ContentView: View {
                     Text("Използвай само доверена Wi-Fi мрежа. Връзката до Mac не е криптирана.")
                 }
 
-                Section("Тестов транскрипт") {
-                    Button("Пусни тестова проверка", systemImage: "play.fill", action: startCheck)
-                        .disabled(runID != nil || DevelopmentBackend.defaultAddress.isEmpty)
-                    if runID != nil {
-                        ProgressView("Обработва се…")
-                    }
-                    if let transcript = viewModel.check?.transcript {
-                        Text(transcript)
-                    }
-                    if let error = viewModel.errorMessage {
-                        Label(error, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.secondary)
+                Section {
+                    Button("Провери връзката", systemImage: "network") { connection = .checking }
+                        .disabled(connection == .checking || DevelopmentBackend.defaultAddress.isEmpty)
+                    switch connection {
+                    case .idle:
+                        EmptyView()
+                    case .checking:
+                        ProgressView("Свързване…")
+                    case .connected:
+                        Label("Бекендът отговаря.", systemImage: "checkmark.circle")
+                    case .failed:
+                        Label("Бекендът не отговаря. Провери адреса и Wi-Fi мрежата.", systemImage: "exclamationmark.triangle")
                     }
                 }
-
-                if let result = viewModel.check?.result {
-                    Section("Тестов резултат") {
-                        Label("Подкрепено", systemImage: "checkmark.circle")
-                            .font(.headline)
-                        LabeledContent("Доказателство", value: result.evidence)
-                        Text(result.explanation)
-                    }
+            }
+            .task(id: connection) {
+                guard connection == .checking else { return }
+                do {
+                    try await DevelopmentBackend.checkConnection()
+                    connection = .connected
+                } catch {
+                    connection = Task.isCancelled ? .idle : .failed
                 }
             }
             .navigationTitle("Настройки за тестове")
@@ -143,10 +136,6 @@ struct ContentView: View {
                 Button("Готово") { showingSettings = false }
             }
         }
-    }
-
-    private func startCheck() {
-        runID = UUID()
     }
 #endif
 }

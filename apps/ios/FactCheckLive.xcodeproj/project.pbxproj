@@ -9,9 +9,6 @@
 /* Begin PBXBuildFile section */
 		FAC100000000000000000001 /* FactCheckLiveApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000003 /* FactCheckLiveApp.swift */; };
 		FAC100000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000004 /* ContentView.swift */; };
-		FAC100000000000000000016 /* FixtureCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000019 /* FixtureCheck.swift */; };
-		FAC100000000000000000017 /* FixtureChecksClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC10000000000000000001A /* FixtureChecksClient.swift */; };
-		FAC100000000000000000018 /* FixtureCheckViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC10000000000000000001B /* FixtureCheckViewModel.swift */; };
 		FAC10000000000000000001D /* MicrophoneCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC10000000000000000001E /* MicrophoneCapture.swift */; };
 		FAC10000000000000000001F /* AudioStreamClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000020 /* AudioStreamClient.swift */; };
 /* End PBXBuildFile section */
@@ -21,9 +18,6 @@
 		FAC100000000000000000004 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		FAC100000000000000000005 /* FactCheckLive.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FactCheckLive.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FAC100000000000000000015 /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
-		FAC100000000000000000019 /* FixtureCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureCheck.swift; sourceTree = "<group>"; };
-		FAC10000000000000000001A /* FixtureChecksClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureChecksClient.swift; sourceTree = "<group>"; };
-		FAC10000000000000000001B /* FixtureCheckViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureCheckViewModel.swift; sourceTree = "<group>"; };
 		FAC10000000000000000001C /* Debug-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Debug-Info.plist"; sourceTree = "<group>"; };
 		FAC10000000000000000001E /* MicrophoneCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneCapture.swift; sourceTree = "<group>"; };
 		FAC100000000000000000020 /* AudioStreamClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioStreamClient.swift; sourceTree = "<group>"; };
@@ -55,9 +49,6 @@
 			children = (
 				FAC100000000000000000003 /* FactCheckLiveApp.swift */,
 				FAC100000000000000000004 /* ContentView.swift */,
-				FAC100000000000000000019 /* FixtureCheck.swift */,
-				FAC10000000000000000001A /* FixtureChecksClient.swift */,
-				FAC10000000000000000001B /* FixtureCheckViewModel.swift */,
 				FAC10000000000000000001E /* MicrophoneCapture.swift */,
 				FAC100000000000000000020 /* AudioStreamClient.swift */,
 			);
@@ -135,9 +126,6 @@
 			files = (
 				FAC100000000000000000001 /* FactCheckLiveApp.swift in Sources */,
 				FAC100000000000000000002 /* ContentView.swift in Sources */,
-				FAC100000000000000000016 /* FixtureCheck.swift in Sources */,
-				FAC100000000000000000017 /* FixtureChecksClient.swift in Sources */,
-				FAC100000000000000000018 /* FixtureCheckViewModel.swift in Sources */,
 				FAC10000000000000000001D /* MicrophoneCapture.swift in Sources */,
 				FAC10000000000000000001F /* AudioStreamClient.swift in Sources */,
 			);

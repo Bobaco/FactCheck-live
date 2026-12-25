@@ -67,6 +67,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
   private readonly boss: PgBoss;
   private readonly logger = new Logger(SessionStore.name);
   private ready?: Promise<boolean>;
+  private workerStartup?: Promise<void>;
 
   constructor(connectionString: string, private readonly extract?: ExtractClaims) {
     const config = { connectionString, connectionTimeoutMillis: 3_000 };
@@ -92,7 +93,6 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
   private async initialize() {
     const { error } = await new Migrator({
       db: this.db,
-      // Fixtures can use the same local database with their own migration history.
       migrationTableName: 'session_migrations',
       migrationLockTableName: 'session_migration_lock',
       provider: { getMigrations: async () => ({
@@ -104,12 +104,18 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
     if (error) throw error;
     await this.boss.start();
     await this.boss.createQueue(EXTRACTION_QUEUE, { retryLimit: 2, retryDelay: 2 });
-    if (this.extract) await startClaimWorker(this.db, this.boss, this.extract);
+    // Recording needs durable enqueueing. The consumer can catch up after restart.
+    if (this.extract) {
+      this.workerStartup = startClaimWorker(this.db, this.boss, this.extract).catch(() => {
+        this.logger.error('Claim worker startup failed. Extraction jobs remain queued. Restart the backend.');
+      });
+    }
     return true;
   }
 
   async onModuleDestroy() {
     await this.ready;
+    await this.workerStartup;
     try {
       await this.boss.stop();
     } finally {

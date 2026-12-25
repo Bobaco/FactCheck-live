@@ -224,7 +224,7 @@ test('a configured but unavailable database does not silently disable persistenc
   expect((await fetch(new URL('/health', await app?.getUrl()))).status).toBe(200);
 });
 
-const serverUrl = process.env.FIXTURE_TEST_DATABASE_URL;
+const serverUrl = process.env.TEST_DATABASE_URL;
 
 describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', () => {
   const name = `sessions_test_${randomUUID().replaceAll('-', '')}`;
@@ -235,7 +235,7 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
   let created = false;
 
   beforeAll(async () => {
-    if (!serverUrl) throw new Error('FIXTURE_TEST_DATABASE_URL required');
+    if (!serverUrl) throw new Error('TEST_DATABASE_URL required');
     admin = new Pool({ connectionString: serverUrl });
     await admin.query(`CREATE DATABASE ${escapeIdentifier(name)}`);
     created = true;

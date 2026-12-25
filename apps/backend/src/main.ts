@@ -5,7 +5,7 @@ import { AppModule } from './app.module.js';
 const app = await NestFactory.create(
   process.env.NODE_ENV === 'production'
     ? AppModule
-    : AppModule.development(process.env.DATABASE_URL, process.env.FIXTURE_DATABASE_URL),
+    : AppModule.development(process.env.DATABASE_URL),
 );
 app.enableShutdownHooks();
 
