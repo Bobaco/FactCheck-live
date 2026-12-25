@@ -14,6 +14,7 @@ import { audioOwner } from '../src/audio/audio-access.js';
 import { SessionStreams } from '../src/sessions/session-streams.js';
 import { EXTRACTION_QUEUE } from '../src/claims/claim-worker.js';
 import { sessionDialect, SessionStore } from '../src/sessions/session-store.js';
+import { dataset } from './eurostat-fixture.js';
 
 // Exercise the real transport and adapter, replacing only Microsoft's network SDK.
 const speech = vi.hoisted(() => ({
@@ -74,6 +75,7 @@ async function start(secret = token, environment = 'test', databaseUrl?: string)
 afterEach(async () => {
   vi.unstubAllEnvs();
   await app?.close();
+  vi.unstubAllGlobals();
   app = undefined;
   vi.clearAllMocks();
 });
@@ -286,10 +288,10 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
     }
   });
 
-  async function begin() {
+  async function begin(environment = 'test') {
     vi.stubEnv('AZURE_SPEECH_KEY', 'offline');
     vi.stubEnv('AZURE_SPEECH_REGION', 'westeurope');
-    const url = await start(token, 'test', connectionString);
+    const url = await start(token, environment, connectionString);
     const response = await sessionRequest(url);
     expect(response.status).toBe(201);
     const { id } = await response.json();
@@ -309,6 +311,43 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
       [id],
     )).rows;
   }
+
+  test('a streamed final reaches a sourced verdict through both queues before Stop', async () => {
+    const quote = 'През 2024 г. безработицата в България беше 15%.';
+    const claims = [{ quote, route: 'statistics', statistic: 'unemployment_rate' }];
+    const localFetch = fetch;
+    const request: typeof fetch = async (input, init) => {
+      if (input instanceof URL && input.hostname === '127.0.0.1') return localFetch(input, init);
+      if (input === 'https://api.openai.com/v1/responses') {
+        return Response.json({ status: 'completed', output: [{ type: 'message', content: [
+          { type: 'output_text', text: JSON.stringify({ claims }) },
+        ] }] });
+      }
+      if (String(input).startsWith('https://ec.europa.eu/eurostat/')) return Response.json(dataset());
+      throw new Error('Unexpected request');
+    };
+    vi.stubGlobal('fetch', request);
+    vi.stubEnv('CLAIM_EXTRACTION_ENABLED', 'true');
+    vi.stubEnv('OPENAI_API_KEY', 'offline');
+    const { url, id } = await begin('development');
+    const client = stream(url, id);
+    try {
+      await once(client, 'open');
+      client.send(Buffer.alloc(3200));
+      await once(client, 'message');
+      speech.final(quote);
+      await once(client, 'message');
+      await expect.poll(async () => (await db.query(`
+        select c.quote, v.verdict, v.evidence from transcript_segments t
+        join claims c on c.segment_id = t.id join claim_verifications v on v.claim_id = c.id
+        where t.session_id = $1`, [id])).rows, { timeout: 8000, interval: 100 }).toMatchObject([{
+        quote, verdict: 'REFUTED', evidence: { publisher: 'Eurostat', dataset: 'une_rt_a', value: 4.5 },
+      }]);
+      expect(client.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      client.terminate();
+    }
+  }, 15_000);
 
   test('commits during recording, deduplicates finals and drains the last phrase before done', async () => {
     const { url, id } = await begin();

@@ -9,7 +9,11 @@ import { fromKysely, PgBoss } from 'pg-boss';
 import type { FinalPhrase } from '../audio/azure-speech.js';
 import { EXTRACTION_QUEUE, startClaimWorker } from '../claims/claim-worker.js';
 import type { ClaimSpan, ExtractClaims } from '../claims/extract-claims.js';
+import { startVerificationWorker } from '../claims/verification-worker.js';
+import type { Assessment } from '../claims/verify-claim.js';
+import { EurostatCache } from '../evidence/eurostat-cache.js';
 import { up as addClaimStatistic } from './migrations/add-claim-statistic.js';
+import { up as createClaimVerifications } from './migrations/create-claim-verifications.js';
 import { up as createClaims } from './migrations/create-claims.js';
 import { up as createEurostatCache } from './migrations/create-eurostat-cache.js';
 import { up } from './migrations/create-sessions.js';
@@ -24,6 +28,14 @@ export interface Database {
     retrieved_at: Date;
   };
   claims: ClaimSpan & { id: string; segment_id: string };
+  claim_verifications: {
+    claim_id: string;
+    status: 'completed' | 'failed';
+    verdict: Assessment['verdict'] | null;
+    reason: Assessment['reason'] | 'verification_failed';
+    evidence: Assessment['evidence'];
+    checked_at: Date;
+  };
   recording_sessions: {
     id: string;
     owner_id: string;
@@ -78,7 +90,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
   private ready?: Promise<boolean>;
   private workerStartup?: Promise<void>;
 
-  constructor(connectionString: string, private readonly extract?: ExtractClaims) {
+  constructor(connectionString: string, private readonly extract?: ExtractClaims, private readonly eurostatRequest = fetch) {
     const config = { connectionString, connectionTimeoutMillis: 3_000 };
     const pool = new Pool({ ...config, statement_timeout: 5_000, query_timeout: 6_000 });
     // A transaction timeout can terminate a checked-out client before it returns to the pool.
@@ -88,7 +100,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
     pool.on('error', connectionLost);
     this.db = new Kysely({ dialect: sessionDialect(pool) });
     this.boss = new PgBoss(config);
-    this.boss.on('error', () => this.logger.error('Extraction queue error'));
+    this.boss.on('error', () => this.logger.error('Claim queue error'));
   }
 
   onModuleInit(): void {
@@ -110,6 +122,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
         '003_create_claims': { up: createClaims },
         '004_add_claim_statistic': { up: addClaimStatistic },
         '005_create_eurostat_cache': { up: createEurostatCache },
+        '006_create_claim_verifications': { up: createClaimVerifications },
       }) },
     }).migrateToLatest();
     if (error) throw error;
@@ -117,9 +130,9 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
     await this.boss.createQueue(EXTRACTION_QUEUE, { retryLimit: 2, retryDelay: 2 });
     // Recording needs durable enqueueing. The consumer can catch up after restart.
     if (this.extract) {
-      this.workerStartup = startClaimWorker(this.db, this.boss, this.extract).catch(() => {
-        this.logger.error('Claim worker startup failed. Extraction jobs remain queued. Restart the backend.');
-      });
+      this.workerStartup = startClaimWorker(this.db, this.boss, this.extract)
+        .then(() => startVerificationWorker(this.db, this.boss, new EurostatCache(this.db, this.eurostatRequest)))
+        .catch(() => this.logger.error('Claim worker startup failed. Pending jobs remain queued. Restart the backend.'));
     }
     return true;
   }
