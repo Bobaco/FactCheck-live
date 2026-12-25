@@ -58,7 +58,7 @@ export function normalizeStatistic(id: unknown, quote: string): Statistic | null
 
   const statement = withoutDate.replace(country, '').trim();
   if (!subject.test(statement)) return null;
-  const assertion = /^(?:е|бе|беше|е била|е било|възлиза на) (.+)$/u.exec(statement.replace(subject, ''));
+  const assertion = /^(?:е била|е било|е|бе|беше|възлиза на) (.+)$/u.exec(statement.replace(subject, ''));
   if (!assertion) return null;
   const value = parseValue[unit](assertion[1]);
   if (value === null) return null;
