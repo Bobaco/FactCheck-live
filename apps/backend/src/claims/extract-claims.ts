@@ -66,9 +66,9 @@ export function validateClaims(segments: Segment[], output: unknown): ClaimSpan[
     const right = after.trim();
     // The provider may leave the period in "г." just outside the quote.
     const ending = /^[.!]/u.test(right) ? quote + right[0] : quote;
-    const startsSentence = !left || (/[.!?]$/u.test(left) && !yearAbbreviation.test(left));
+    const candidate = normalizeStatistic(item.statistic, quote, left);
+    const startsSentence = !left || (/[.!?]$/u.test(left) && (!yearAbbreviation.test(left) || candidate?.context));
     const endsSentence = !right || right === '.' || (/[.!]$/u.test(ending) && !yearAbbreviation.test(ending));
-    const candidate = normalizeStatistic(item.statistic, quote);
     const statistic = startsSentence && endsSentence && route === 'statistics' ? candidate : null;
     let offset = start;
     for (const segment of segments) {

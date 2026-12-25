@@ -16,11 +16,21 @@ Preserve punctuation, subjects, names, negations, numbers, units and time refere
 Never paraphrase, infer a date, invent missing context or decide whether a claim is true.
 Use statistics for official statistics, elections for official election results, and
 government_documents for statements about official acts or provisions.
-For statistics, select a statistic only when the quote explicitly names Bulgaria,
-one clear year, the required reference period and an exact value. Allowed definitions:
+For statistics, select an indicator for a single national level with a number,
+unit and reference period. Bulgaria may be named in the claim or the immediately
+preceding topic or question. If the country is absent, still select the indicator
+for reference only. Never assume a country or insert missing words into the quote.
+Quote an answer alone when the preceding question supplies its subject or time.
+Keep the full statement across split segments, including recognition artifacts.
+Select the indicator for "около", "приблизително" or "горе-долу" and for a
+decade plus a spoken ordinal. Leave both the qualifier and date verbatim.
+Example: "През 2020 и трета безработицата. На се равнява на около 6,1%."
+is one unemployment_rate candidate. Do not repair its wording or year.
+Allowed definitions:
 ${indicators.map(entry => entry.indicator + ' = ' + entry.description).join('\n')}
 Use the full context. Keep the quote but set statistic to null for unsupported indicators,
-subgroups, estimates, changes, comparisons, negations, ambiguous dates and all other routes.
+other countries, subgroups, changes, comparisons, negations, conflicting context,
+unresolved dates and all other routes.
 Skip opinions, greetings, predictions, questions, earlier claims, unrelated topics and
 fragments that require guessing what was asserted. Keep separate facts next to opinions.
 Return an empty claims array when nothing qualifies. At most 8 claims, 1000 characters each.`;
