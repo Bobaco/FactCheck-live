@@ -20,6 +20,36 @@ enum DevelopmentBackend {
         return "http://\(host):3000"
     }
 
+    fileprivate static func localAddress(_ address: String) -> URLComponents? {
+        guard var parts = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = parts.host?.lowercased(), isLocal(host),
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              parts.path.isEmpty || parts.path == "/" else { return nil }
+        parts.scheme = scheme
+        return parts
+    }
+
+    private static func isLocal(_ host: String) -> Bool {
+        if host == "localhost" || host.hasSuffix(".local") { return true }
+        guard let ip = IPv4Address(host)?.rawValue else { return false }
+        return host == "127.0.0.1" || ip[0] == 10 ||
+            (ip[0] == 172 && (16...31).contains(ip[1])) || (ip[0] == 192 && ip[1] == 168)
+    }
+
+    static func checkConnection(
+        address: String = defaultAddress,
+        fetch: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
+    ) async throws {
+        guard let base = localAddress(address)?.url else { throw Failure.missingHost }
+        let request = URLRequest(url: base.appending(path: "health"), cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 8)
+        let (data, response) = try await fetch(request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let health = try? JSONDecoder().decode([String: String].self, from: data),
+              health["status"] == "ok" else { throw URLError(.badServerResponse) }
+    }
+
     enum Failure: LocalizedError {
         case missingHost, pairingRequired, keychain
 
@@ -118,12 +148,8 @@ struct AudioStreamClient: Sendable {
     init?(address: String, token: String, transcribe: Bool = false) {
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard token.wholeMatch(of: /[0-9a-f]{32}/) != nil,
-              var parts = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = parts.host?.lowercased(), Self.isLocal(host),
-              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
-              parts.path.isEmpty || parts.path == "/" else { return nil }
-        parts.scheme = scheme == "https" ? "wss" : "ws"
+              var parts = DevelopmentBackend.localAddress(address) else { return nil }
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
         parts.path = "/v1/audio"
         guard let url = parts.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 8)
@@ -131,13 +157,6 @@ struct AudioStreamClient: Sendable {
         self.transcribe = transcribe
         if transcribe { request.setValue("bg-BG", forHTTPHeaderField: "X-Transcription") }
         self.request = request
-    }
-
-    private static func isLocal(_ host: String) -> Bool {
-        if host == "localhost" || host.hasSuffix(".local") { return true }
-        guard let ip = IPv4Address(host)?.rawValue else { return false }
-        return host == "127.0.0.1" || ip[0] == 10 ||
-            (ip[0] == 172 && (16...31).contains(ip[1])) || (ip[0] == 192 && ip[1] == 168)
     }
 #endif
 

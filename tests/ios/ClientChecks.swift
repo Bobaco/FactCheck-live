@@ -3,19 +3,6 @@ import Foundation
 @main
 struct ClientChecks {
     static func main() async throws {
-        let payload = Data("""
-        {
-          "id": "46163d17-9992-4630-a932-c5b0d7bc4bb2",
-          "mode": "fixture",
-          "status": "completed",
-          "transcript": "Две плюс две е четири.",
-          "result": {"verdict": "SUPPORTED", "evidence": "2 + 2 = 4", "explanation": "Пример"}
-        }
-        """.utf8)
-        let check = try JSONDecoder().decode(FixtureCheck.self, from: payload)
-        precondition(check.status == .completed && check.result?.verdict == .supported)
-        precondition(check.transcript == "Две плюс две е четири.")
-
         let token = String(repeating: "a", count: 32)
         let local = "http://mac.local:3000"
         precondition(DevelopmentBackend.deviceAddress(host: "mac.local") == local)
@@ -97,13 +84,27 @@ struct ClientChecks {
         transcript.discardDraft()
         precondition(!transcript.isEmpty)
         precondition(transcript.confirmed == "Не е 15%. Пет са." && transcript.draft.isEmpty)
-        let client = try FixtureChecksClient(address: local)
-        precondition(client.baseURL.absoluteString == local)
+        let healthURL = URL(string: "\(local)/health")!
+        let ok = HTTPURLResponse(url: healthURL, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        try await DevelopmentBackend.checkConnection(address: local) { request in
+            precondition(request.url == healthURL && request.httpMethod == "GET")
+            precondition(request.httpBody == nil && request.value(forHTTPHeaderField: "Authorization") == nil)
+            return (Data(#"{"status":"ok"}"#.utf8), ok)
+        }
+        do {
+            try await DevelopmentBackend.checkConnection(address: local) { _ in (Data(#"{"status":"error"}"#.utf8), ok) }
+            preconditionFailure("An unexpected health response must not indicate a successful connection")
+        } catch let error as URLError where error.code == .badServerResponse {}
         precondition(AudioStreamClient(address: local, token: token) != nil)
         precondition(AudioStreamClient(address: local, token: "bad") == nil)
         precondition(AudioStreamClient(address: "http://example.org", token: token) == nil)
         for address in ["file:///tmp", "http://user@localhost", "http://localhost/other"] {
-            precondition((try? FixtureChecksClient(address: address)) == nil)
+            do {
+                try await DevelopmentBackend.checkConnection(address: address) { _ in
+                    preconditionFailure("An invalid address must not send a request")
+                }
+                preconditionFailure("Expected an invalid address")
+            } catch DevelopmentBackend.Failure.missingHost {}
             precondition(AudioStreamClient(address: address, token: token) == nil)
         }
     }

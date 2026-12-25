@@ -7,12 +7,14 @@ import { Migrator } from 'kysely/migration';
 import { Pool } from 'pg';
 import { fromKysely, PgBoss } from 'pg-boss';
 import type { FinalPhrase } from '../audio/azure-speech.js';
+import { EXTRACTION_QUEUE, startClaimWorker } from '../claims/claim-worker.js';
+import type { ClaimSpan, ExtractClaims } from '../claims/extract-claims.js';
+import { up as createClaims } from './migrations/create-claims.js';
 import { up } from './migrations/create-sessions.js';
 import { up as markInterruptions } from './migrations/mark-interruptions.js';
 
-export const EXTRACTION_QUEUE = 'extract-claims';
-
-interface Database {
+export interface Database {
+  claims: ClaimSpan & { id: string; segment_id: string };
   recording_sessions: {
     id: string;
     owner_id: string;
@@ -27,6 +29,8 @@ interface Database {
     offset_ticks: string;
     duration_ticks: string;
     text: string;
+    extraction_enabled: boolean;
+    extracted_at: Date | null;
   };
 }
 
@@ -63,8 +67,9 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
   private readonly boss: PgBoss;
   private readonly logger = new Logger(SessionStore.name);
   private ready?: Promise<boolean>;
+  private workerStartup?: Promise<void>;
 
-  constructor(connectionString: string) {
+  constructor(connectionString: string, private readonly extract?: ExtractClaims) {
     const config = { connectionString, connectionTimeoutMillis: 3_000 };
     const pool = new Pool({ ...config, statement_timeout: 5_000, query_timeout: 6_000 });
     // A transaction timeout can terminate a checked-out client before it returns to the pool.
@@ -88,22 +93,29 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
   private async initialize() {
     const { error } = await new Migrator({
       db: this.db,
-      // Fixtures can use the same local database with their own migration history.
       migrationTableName: 'session_migrations',
       migrationLockTableName: 'session_migration_lock',
       provider: { getMigrations: async () => ({
         '001_create_sessions': { up },
         '002_mark_interruptions': { up: markInterruptions },
+        '003_create_claims': { up: createClaims },
       }) },
     }).migrateToLatest();
     if (error) throw error;
     await this.boss.start();
     await this.boss.createQueue(EXTRACTION_QUEUE, { retryLimit: 2, retryDelay: 2 });
+    // Recording needs durable enqueueing. The consumer can catch up after restart.
+    if (this.extract) {
+      this.workerStartup = startClaimWorker(this.db, this.boss, this.extract).catch(() => {
+        this.logger.error('Claim worker startup failed. Extraction jobs remain queued. Restart the backend.');
+      });
+    }
     return true;
   }
 
   async onModuleDestroy() {
     await this.ready;
+    await this.workerStartup;
     try {
       await this.boss.stop();
     } finally {
@@ -175,6 +187,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
       await trx.insertInto('transcript_segments').values({
         id, session_id: sessionId, stream_id: streamId, sequence: (previous?.sequence ?? 0) + 1,
         offset_ticks: offset, duration_ticks: duration, text: phrase.text,
+        extraction_enabled: Boolean(this.extract), extracted_at: null,
       }).execute();
       const job = await this.boss.send(EXTRACTION_QUEUE, { segmentId: id }, { id, db: fromKysely(trx) });
       signal.throwIfAborted();

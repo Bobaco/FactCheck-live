@@ -9,7 +9,7 @@ export function setupOpenApi(app: INestApplication, environment = process.env.NO
     .addBearerAuth()
     .setVersion('1.0.0')
     .setDescription(
-      'Product APIs use a major version in the path. Health and development fixtures are unversioned. ' +
+      'Product APIs use a major version in the path. The health endpoint is unversioned. ' +
       'Audio uses a separate WebSocket at /v1/audio with bearer authentication and 16 kHz mono PCM16 LE frames.',
     )
     .build();
