@@ -1,9 +1,23 @@
 import { expect, test, vi } from 'vitest';
 import { eurostatQuery } from '../src/evidence/eurostat.js';
+import { lookup } from '../src/evidence/lookup.js';
 import { dataset, population, unemployment } from './eurostat-fixture.js';
 
 const signal = new AbortController().signal;
 const base = 'https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/';
+
+test('lookup distinguishes CLI configuration from backend migration prerequisites', async () => {
+  await expect(lookup(['population', '2024'], undefined)).rejects.toThrow(
+    /DATABASE_URL.*migrations.*non-production.*AUDIO_STREAM_TOKEN/u,
+  );
+});
+
+test('lookup keeps the database failure as the cause of a safe error', async () => {
+  await expect(lookup(['population', '2024'], 'postgresql://127.0.0.1:invalid/db')).rejects.toMatchObject({
+    message: 'Eurostat lookup failed. Check connectivity, database configuration and migrations.',
+    cause: expect.objectContaining({ code: 'ERR_INVALID_URL' }),
+  });
+});
 
 test.each([
   [unemployment, 'une_rt_a', 'PC_ACT', 'Y15-74', 4.5],

@@ -83,6 +83,42 @@ describe.skipIf(!serverUrl)('Eurostat cache', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  test.each([
+    { year: 2017, revision: 'older', expected: 4.5 },
+    { year: 2018, revision: 'same', expected: 3 },
+  ])('a later retrieval of the $revision revision races the cache write', async ({ year, revision, expected }) => {
+    const series = { ...unemployment, year };
+    const body = dataset(series);
+    const request = vi.fn<typeof fetch>(async url => {
+      // Another backend won the insert with a later retrieval timestamp.
+      await db.insertInto('eurostat_cache').values({
+        url: String(url), value: 3, flags: null,
+        updated_at: new Date(revision === 'older' ? '2024-01-01T00:00:00Z' : body.updated),
+        retrieved_at: sql`now() + interval '1 minute'`,
+      }).execute();
+      return Response.json(body);
+    });
+    const cache = new EurostatCache(db, request);
+    const result = await cache.get(series, signal);
+    expect(result.value).toBe(expected);
+    expect(await cache.get(series, signal)).toEqual(result);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  test('uses the database clock for freshness even when the application clock is behind', async () => {
+    const series = { ...unemployment, year: 2019 };
+    const request = vi.fn<typeof fetch>(async () => Response.json(dataset(series)));
+    const cache = new EurostatCache(db, request);
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2000-01-01T00:00:00Z') });
+    try {
+      const first = await cache.get(series, signal);
+      expect(await cache.get(series, signal)).toEqual(first);
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('expires after 24 hours, rejects failures and older revisions, then refreshes in place', async () => {
     const series = { ...population, year: 2022 };
     const body = dataset(series);

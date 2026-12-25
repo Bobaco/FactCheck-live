@@ -58,13 +58,15 @@ export class EurostatCache {
       signal.throwIfAborted();
       const values = {
         value: observation.value, flags: observation.flags,
-        updated_at: observation.updated, retrieved_at: observation.retrievedAt,
+        updated_at: observation.updated, retrieved_at: sql<Date>`now()`,
       };
-      // Another backend may already have stored a newer revision.
+      // Eurostat's revision takes priority. Retrieval time only breaks ties.
       row = await this.db.insertInto('eurostat_cache').values({ url: source.url, ...values })
         .onConflict(c => c.column('url').doUpdateSet(values)
-          .whereRef('eurostat_cache.updated_at', '<=', 'excluded.updated_at')
-          .whereRef('eurostat_cache.retrieved_at', '<=', 'excluded.retrieved_at'))
+          .where(({ eb, refTuple }) => eb(
+            refTuple('eurostat_cache.updated_at', 'eurostat_cache.retrieved_at'), '<=',
+            refTuple('excluded.updated_at', 'excluded.retrieved_at'),
+          )))
         .returningAll().executeTakeFirst() ?? await fresh();
       if (!row) throw new Error('Eurostat returned an older revision');
     }
