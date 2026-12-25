@@ -183,6 +183,51 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     ]);
   }, 20_000);
 
+  test('keeps a noisy two-part quote and shows a reference without guessing the country', async () => {
+    const first = 'През 2020 и четвърта безработицата.';
+    const last = 'На се равнява на около 8.9%.';
+    const quote = first + ' ' + last;
+    const request = vi.fn<typeof fetch>(async () => Response.json(dataset()));
+    await restart(async context => ({ claims: context.length === 2
+      ? [{ quote, route: 'statistics', statistic: 'unemployment_rate' }] : [] }), request);
+    const recording = await open();
+    await append(recording, first);
+    const id = await append(recording, last, 20);
+    await expect.poll(() => results(id), wait).toMatchObject([{
+      verdict: 'INSUFFICIENT_EVIDENCE', reason: 'missing_country',
+      evidence: { value: 4.5, dimensions: { geo: 'BG', time: '2024' } },
+    }]);
+    const { rows } = await db.query('select quote, statistic from claims where segment_id = $1', [id]);
+    expect(rows).toMatchObject([{ quote, statistic: {
+      year: 2024, normalizedYear: true, approximate: true, country: null, value: 8.9,
+    } }]);
+  }, 20_000);
+
+  test('grounds a short answer in the preceding question but never across a reconnect', async () => {
+    const topic = 'Каква беше безработицата в България през 2020 и трета година?';
+    const quote = 'Около 4%.';
+    const request = vi.fn<typeof fetch>(async () => Response.json({
+      ...dataset({ ...unemployment, year: 2023 }), value: { 0: 4.2 },
+    }));
+    await restart(async context => ({ claims: context.at(-1) === quote
+      ? [{ quote, route: 'statistics', statistic: 'unemployment_rate' }] : [] }), request);
+    const recording = await open();
+    await append(recording, topic);
+    const answer = await append(recording, quote, 20);
+    const afterGap = await append(await open(recording.sessionId), quote);
+    await expect.poll(() => results(answer), wait).toMatchObject([{
+      verdict: 'SUPPORTED', reason: 'approximate_match', evidence: { value: 4.2, dimensions: { time: '2023' } },
+    }]);
+    await expect.poll(() => results(afterGap), wait).toMatchObject([{
+      verdict: 'INSUFFICIENT_EVIDENCE', evidence: null,
+    }]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(String(request.mock.calls[0][0])).toBe(
+      'https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/une_rt_a?' +
+      'lang=en&freq=A&unit=PC_ACT&sex=T&age=Y15-74&geo=BG&time=2023',
+    );
+  }, 20_000);
+
   test('keeps the published rate and distinguishes 4% from 4,0% on a shared lookup', async () => {
     const claims = ['4%', '4,0%'].map(rate => ({
       quote: `През 2018 г. безработицата в България беше ${rate}.`, route: 'statistics', statistic: 'unemployment_rate',

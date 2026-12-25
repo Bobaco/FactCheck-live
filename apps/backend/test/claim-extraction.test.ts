@@ -8,6 +8,36 @@ const quote = first.text.slice(11) + ' ' + last.text;
 const claim = { quote, route: 'statistics', statistic: null };
 const unemployment = 'unemployment_rate';
 
+test.each([
+  ['Говорим за България.', 'През 2024 г. безработицата беше 4%.'],
+  ['Говорим за 2024 година.', 'Безработицата в България е 4%.'],
+  ['Каква беше безработицата в България през 2024 г.?', 'Беше 4%.'],
+  ['Каква беше безработицата в България през 2024 г.?', 'Около 4%.'],
+  ['Става дума за България през 2024 година.', 'Безработицата е 4%.'],
+])('uses an explicit topic from the same window (%s) and keeps the answer verbatim', (context, answer) => {
+  const [result] = validateClaims([{ id: 'a', text: context }, { id: 'b', text: answer }], {
+    claims: [{ route: 'statistics', statistic: unemployment, quote: answer }],
+  });
+  expect(result).toMatchObject({
+    start_segment_id: 'b', start_offset: 0, end_offset: answer.length, quote: answer,
+    statistic: { year: 2024, country: 'BG', value: 4, context },
+  });
+});
+
+test.each([
+  'Говорим за България и Румъния през 2024 г.',
+  'Говорим за България през 2024 година. А за Румъния?',
+  'Говорим за България през 2022 и 2024 година.',
+  'Говорим за България през 2024 година. Добър вечер.',
+  'Каква е младежката безработица в България през 2024 г.?',
+])('never borrows missing details from ambiguous or superseded context (%s)', context => {
+  const answer = 'Безработицата е 4%.';
+  const [result] = validateClaims([{ id: 'a', text: context }, { id: 'b', text: answer }], {
+    claims: [{ route: 'statistics', statistic: unemployment, quote: answer }],
+  });
+  expect(result.statistic).toBeNull();
+});
+
 test('keeps the original words, negation, punctuation and segment-relative offsets', () => {
   expect(validateClaims([first, last], { claims: [claim, claim] })).toEqual([{
     ...claim, start_segment_id: first.id, start_offset: 11, end_offset: last.text.length,

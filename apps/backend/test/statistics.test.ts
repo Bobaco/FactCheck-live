@@ -15,10 +15,23 @@ test.each([
 });
 
 test.each([
-  'През 2, 20 и четвърта година безработицата в България беше 15%.',
-  'През 2020 и четвърта година безработицата в България беше 15%.',
+  ['2020 и четвърта', 2024],
+  ['2, 20 и трета година', 2023],
+  ['две хиляди двадесет и пета година', 2025],
+  ['2024-та година', 2024],
+] as const)('normalizes a single spoken year (%s) without altering the rate', (spoken, year) => {
+  const quote = `През ${spoken} безработицата в България се равнява на 8.9%.`;
+  expect(normalizeStatistic('unemployment_rate', quote)).toMatchObject({
+    year, value: 8.9, normalizedYear: true,
+  });
+});
+
+test.each([
+  'През 2020 и 2024 година безработицата в България беше 15%.',
+  'През 2021 и четвърта година безработицата в България беше 15%.',
+  'През 2, 20 и нещо година безработицата в България беше 15%.',
+  'През 2020 и четвърта година безработицата в България не се равнява на 15%.',
   'Безработицата в България миналата година беше 15%.',
-  'През 2024 г. безработицата беше 15%.',
   'През 2024 г. безработицата в Румъния беше 15%.',
   'През 2024 г. инфлацията в България беше 15%.',
   'През 2024 г. младежката безработица в България беше 15%.',
@@ -33,6 +46,12 @@ test.each([
   'През 2023 и 2024 г. безработицата в България беше 5% и 4%.',
 ])('does not turn unsupported speech into an exact national rate: %s', quote => {
   expect(normalizeStatistic('unemployment_rate', quote)).toBeNull();
+});
+
+test('never assigns Bulgaria to an unscoped claim', () => {
+  const quote = 'През 2024 г. безработицата беше 15%.';
+  expect(normalizeStatistic('unemployment_rate', quote)).toMatchObject({ country: null, value: 15 });
+  expect(normalizeStatistic('unemployment_rate', quote, 'Говорим за Румъния.')).toBeNull();
 });
 
 test.each([

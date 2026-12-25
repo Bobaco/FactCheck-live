@@ -23,7 +23,7 @@ test.each([
   const get = vi.fn(async () => observation);
   const claim = extract(quote, series.indicator);
   const result = await verifyClaim(claim, { get }, signal);
-  expect(get).toHaveBeenCalledWith(claim.statistic, signal);
+  expect(get).toHaveBeenCalledWith(series, signal);
   expect(result).toEqual({ verdict, reason: verdict === 'SUPPORTED' ? 'exact_match' : 'different_value',
     evidence: { ...observation, updated: observation.updated.toISOString(), retrievedAt: observation.retrievedAt.toISOString() },
   });
@@ -49,7 +49,25 @@ test.each([
 });
 
 test.each([
+  ['4,5%', 'SUPPORTED', 'exact_match'],
+  ['около 5%', 'SUPPORTED', 'approximate_match'],
+  ['15%', 'REFUTED', 'different_value'],
+] as const)('uses a single year with a series break and preserves the warning for %s', async (text, verdict, reason) => {
+  const claim = extract(rate.replace('4,5%', text), unemployment.indicator);
+  const get = () => eurostatQuery(unemployment).fetch(signal, async () => Response.json({
+    ...dataset(), status: { 0: 'b' },
+  }));
+  await expect(verifyClaim(claim, { get }, signal)).resolves.toMatchObject({
+    verdict, reason, evidence: { value: 4.5, flags: 'b' },
+  });
+});
+
+test.each([
   [null, null, 'missing_value'],
+  [null, 'b', 'missing_value'],
+  [4.5, 'bp', 'flagged_value'],
+  [4.5, 'pb', 'flagged_value'],
+  [4.5, 'B', 'flagged_value'],
   [4.5, 'p', 'flagged_value'],
   [6, 'u', 'flagged_value'],
   [6, 'unknown', 'flagged_value'],
@@ -62,10 +80,34 @@ test.each([
 });
 
 test.each([
+  ['около 4%', 4.2, 'SUPPORTED', 'approximate_match'],
+  ['приблизително 4,2%', 4.2, 'SUPPORTED', 'approximate_match'],
+  ['около 8.9%', 4.2, 'INSUFFICIENT_EVIDENCE', 'approximate_difference'],
+  ['горе-долу 4.0 процента', 4.2, 'INSUFFICIENT_EVIDENCE', 'approximate_difference'],
+] as const)('compares %s with %s and keeps the original evidence', async (text, value, verdict, reason) => {
+  const claim = extract(rate.replace('4,5%', text), unemployment.indicator);
+  const get = () => eurostatQuery(unemployment).fetch(signal, async () => Response.json({
+    ...dataset(), value: { 0: value },
+  }));
+  expect(claim.statistic?.approximate).toBe(true);
+  await expect(verifyClaim(claim, { get }, signal)).resolves.toMatchObject({ verdict, reason, evidence: { value } });
+});
+
+test('a transcription glitch at the verb never permits a decisive result', async () => {
+  const quote = 'През 2020 и четвърта безработицата в България. На се равнява на около 8.9%.';
+  const get = () => eurostatQuery(unemployment).fetch(signal, async () => Response.json(dataset()));
+  await expect(verifyClaim(extract(quote, unemployment.indicator), { get }, signal)).resolves.toMatchObject({
+    verdict: 'INSUFFICIENT_EVIDENCE', reason: 'uncertain_wording', evidence: { value: 4.5 },
+  });
+});
+
+test.each([
   extract(rate, null),
   extract(rate.replace('е 4', 'не е 4'), unemployment.indicator),
-  extract(rate.replace('е 4', 'е около 4'), unemployment.indicator),
-  extract(rate.replace('2024', '2, 20 и четвърта'), unemployment.indicator),
+  extract(rate.replace('е 4', 'не е около 4'), unemployment.indicator),
+  extract(rate.replace('4,5%', '4,5% спрямо 5% през 2023 г.'), unemployment.indicator),
+  extract(rate.replace('2024', '2023 и 2024'), unemployment.indicator),
+  extract(rate.replace('2024', '2, 20 и нещо'), unemployment.indicator),
   { ...extract(rate, unemployment.indicator), quote: rate.replace('2024', '2023') },
   extract('Партия А спечели 20 места.', null, 'elections'),
 ])('does not query Eurostat for an inapplicable claim: $quote', async claim => {
