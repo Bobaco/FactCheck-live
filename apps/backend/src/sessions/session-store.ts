@@ -9,6 +9,7 @@ import { fromKysely, PgBoss } from 'pg-boss';
 import type { FinalPhrase } from '../audio/azure-speech.js';
 import { EXTRACTION_QUEUE, startClaimWorker } from '../claims/claim-worker.js';
 import type { ClaimSpan, ExtractClaims } from '../claims/extract-claims.js';
+import { up as addClaimStatistic } from './migrations/add-claim-statistic.js';
 import { up as createClaims } from './migrations/create-claims.js';
 import { up } from './migrations/create-sessions.js';
 import { up as markInterruptions } from './migrations/mark-interruptions.js';
@@ -99,6 +100,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
         '001_create_sessions': { up },
         '002_mark_interruptions': { up: markInterruptions },
         '003_create_claims': { up: createClaims },
+        '004_add_claim_statistic': { up: addClaimStatistic },
       }) },
     }).migrateToLatest();
     if (error) throw error;

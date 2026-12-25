@@ -5,7 +5,8 @@ import { openAIExtractor } from '../src/claims/openai.js';
 const first = { id: 'one', text: 'Добър ден. Безработицата в България не е.' };
 const last = { id: 'two', text: 'Нараснала с 2,5 процентни пункта през 2024 г.' };
 const quote = first.text.slice(11) + ' ' + last.text;
-const claim = { quote, route: 'statistics' };
+const claim = { quote, route: 'statistics', statistic: null };
+const unemployment = 'unemployment_rate';
 
 test('keeps the original words, negation, punctuation and segment-relative offsets', () => {
   expect(validateClaims([first, last], { claims: [claim, claim] })).toEqual([{
@@ -18,9 +19,9 @@ test.each(['2, 20 и четвърта', '2020 и четвърта'])(
     const opinion = 'Това е ужасно. ';
     const statement = `През ${year} година безработицата не беше 15%.`;
     const segments = [{ id: 's', text: opinion + statement }];
-    const extract = (quote: string) => validateClaims(segments, { claims: [{ route: 'statistics', quote }] });
+    const extract = (quote: string) => validateClaims(segments, { claims: [{ ...claim, quote }] });
     expect(extract(statement)).toEqual([{
-      quote: statement, route: 'statistics', start_segment_id: 's',
+      quote: statement, route: 'statistics', statistic: null, start_segment_id: 's',
       start_offset: opinion.length, end_offset: opinion.length + statement.length,
     }]);
     expect(() => extract(statement.replace(year, '2024'))).toThrow('Unverified or ambiguous claim span');
@@ -32,7 +33,8 @@ test('accepts no checkable speech and multiple independent claims', () => {
   const election = 'Партия А получи 20 места.';
   const act = 'Министерският съвет прие постановлението.';
   const result = validateClaims([{ id: 's', text: election + ' ' + act }], {
-    claims: [{ route: 'elections', quote: election }, { route: 'government_documents', quote: act }],
+    claims: [{ route: 'elections', quote: election, statistic: null },
+      { route: 'government_documents', quote: act, statistic: null }],
   });
   expect(result.map(c => [c.start_offset, c.end_offset])).toEqual([
     [0, election.length], [election.length + 1, election.length + 1 + act.length],
@@ -42,6 +44,8 @@ test('accepts no checkable speech and multiple independent claims', () => {
 test.each([
   null, {}, { claims: [null] }, { claims: Array(9).fill(claim) },
   { claims: [{ ...claim, route: 'web' }] },
+  { claims: [{ ...claim, statistic: 'unknown' }] },
+  { claims: [{ ...claim, statistic: { year: 2024, value: 15 } }] },
   { claims: [{ ...claim, verdict: 'SUPPORTED' }] },
   { claims: [{ ...claim, quote: first.text }] },
   { claims: [{ ...claim, quote: quote.replace('не ', '') }] },
@@ -52,9 +56,31 @@ test.each([
 });
 
 test('rejects clipped negation and ambiguous repeated spans', () => {
-  const part = { route: 'statistics', quote: 'е 5%' };
+  const part = { ...claim, quote: 'е 5%' };
   for (const text of ['То не е 5%', 'То е 5% или е 5%']) {
     expect(() => validateClaims([{ id: 's', text }], { claims: [part] })).toThrow();
+  }
+});
+
+test('requires both context classification and a matching quote to structure a claim', () => {
+  const text = 'През 2024 г. безработицата в България е 4,2%.';
+  const negated = text.replace(' е ', ' не е ');
+  const statements = [
+    { ...claim, quote: text },
+    { quote: text, route: 'elections', statistic: unemployment },
+    { ...claim, quote: negated, statistic: unemployment },
+  ];
+  for (const statement of statements) {
+    const [result] = validateClaims([{ id: 's', text: statement.quote }], { claims: [statement] });
+    expect(result).toMatchObject({ quote: statement.quote, statistic: null });
+  }
+});
+
+test('does not interpret a clipped subgroup rate as national', () => {
+  const quote = 'През 2024 г. безработицата в България е 15%';
+  for (const text of [quote + ' сред младежите.', 'Сред младежите ' + quote]) {
+    const [result] = validateClaims([{ id: 's', text }], { claims: [{ ...claim, quote, statistic: unemployment }] });
+    expect(result.statistic).toBeNull();
   }
 });
 
@@ -68,8 +94,13 @@ test('keeps untrusted speech in input and requests a strict result without stora
   expect(await openAIExtractor('offline', request)(input, signal)).toEqual(output);
   const [url, options] = request.mock.calls[0];
   expect(url).toBe('https://api.openai.com/v1/responses');
-  expect(JSON.parse(String(options?.body))).toMatchObject({
+  const body = JSON.parse(String(options?.body));
+  expect(body).toMatchObject({
     input: JSON.stringify(input), store: false, text: { format: { strict: true, type: 'json_schema' } },
+  });
+  expect(body.text.format.schema.properties.claims.items).toMatchObject({
+    required: ['quote', 'route', 'statistic'],
+    properties: { statistic: { enum: [unemployment, 'population', null] } },
   });
 });
 

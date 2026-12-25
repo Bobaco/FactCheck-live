@@ -1,3 +1,6 @@
+import { normalizeStatistic } from './statistics.js';
+import type { Statistic } from './statistics.js';
+
 export const routes = ['statistics', 'elections', 'government_documents'] as const;
 type Route = typeof routes[number];
 
@@ -12,6 +15,7 @@ export interface ClaimSpan {
   end_offset: number;
   quote: string;
   route: Route;
+  statistic: Statistic | null;
 }
 
 export type ExtractClaims = (context: string[], signal: AbortSignal) => Promise<unknown>;
@@ -32,9 +36,10 @@ export function validateClaims(segments: Segment[], output: unknown): ClaimSpan[
   const latestStart = text.length - latest.text.length;
   const claims: ClaimSpan[] = [];
   for (const item of output.claims as unknown[]) {
-    if (!item || typeof item !== 'object' || Object.keys(item).length !== 2 ||
+    if (!item || typeof item !== 'object' || Object.keys(item).length !== 3 ||
         !('quote' in item) || typeof item.quote !== 'string' || !item.quote.trim() ||
-        item.quote.length > 1_000 || !('route' in item) || !isRoute(item.route)) {
+        item.quote.length > 1_000 || !('route' in item) || !isRoute(item.route) ||
+        !('statistic' in item)) {
       throw new Error('Invalid claim');
     }
     const { quote, route } = item;
@@ -54,11 +59,18 @@ export function validateClaims(segments: Segment[], output: unknown): ClaimSpan[
         /^[\p{L}\p{N}%]|^[.,]\d/u.test(after)) {
       throw new Error('Incomplete claim span');
     }
+    // A clipped qualifier ("15% сред младежите") can change the population.
+    const startsSentence = !before.trim() || /[.!?]\s*$/u.test(before);
+    const endsSentence = !after.trim() || /[.!]$/u.test(quote) || /^\s*[.!]/u.test(after);
+    const candidate = normalizeStatistic(item.statistic, quote);
+    const statistic = startsSentence && endsSentence && route === 'statistics' ? candidate : null;
     let offset = start;
     for (const segment of segments) {
       if (offset < segment.text.length) {
         if (!claims.some(c => c.quote === quote)) {
-          claims.push({ quote, route, start_segment_id: segment.id, start_offset: offset, end_offset: end - latestStart });
+          claims.push({
+            quote, route, statistic, start_segment_id: segment.id, start_offset: offset, end_offset: end - latestStart,
+          });
         }
         break;
       }
