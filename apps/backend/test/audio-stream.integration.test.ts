@@ -8,6 +8,7 @@ import { escapeIdentifier, Pool } from 'pg';
 import { PgBoss } from 'pg-boss';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { WebSocket } from 'ws';
+import { setupOpenApi } from '../src/openapi.js';
 import { AppModule } from '../src/app.module.js';
 import { audioOwner } from '../src/audio/audio-access.js';
 import { SessionStreams } from '../src/sessions/session-streams.js';
@@ -63,6 +64,7 @@ async function start(secret = token, environment = 'test', databaseUrl?: string)
   vi.stubEnv('AUDIO_STREAM_TOKEN', secret);
   vi.stubEnv('NODE_ENV', environment);
   app = await NestFactory.create(AppModule.development(databaseUrl), { logger: false });
+  setupOpenApi(app, environment);
   await app.listen(0, '127.0.0.1');
   const url = new URL('/v1/audio', await app.getUrl());
   url.protocol = 'ws:';
@@ -212,10 +214,23 @@ function sessionRequest(url: URL, path = '', secret = token) {
   return fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${secret}` } });
 }
 
+test('documents authenticated session creation and stop', async () => {
+  await start();
+  const spec = await (await fetch(new URL('/openapi.json', await app?.getUrl()))).json();
+  expect(spec.components.securitySchemes.bearer.scheme).toBe('bearer');
+  const create = spec.paths['/v1/sessions'].post;
+  const stop = spec.paths['/v1/sessions/{id}/stop'].post;
+  for (const operation of [create, stop]) expect(operation.security).toEqual([{ bearer: [] }]);
+  expect(Object.keys(create.responses)).toEqual(['200', '201', '401', '503']);
+  expect(Object.keys(stop.responses)).toEqual(['204', '400', '401', '404', '503']);
+});
+
 test('requires pairing even in explicit transcription-only mode', async () => {
   const url = await start();
   expect((await sessionRequest(url, '', 'bad')).status).toBe(401);
-  expect(await (await sessionRequest(url)).json()).toEqual({ id: null });
+  const response = await sessionRequest(url);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ id: null });
 });
 
 test('a configured but unavailable database does not silently disable persistence', async () => {
@@ -276,7 +291,7 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
     vi.stubEnv('AZURE_SPEECH_REGION', 'westeurope');
     const url = await start(token, 'test', connectionString);
     const response = await sessionRequest(url);
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(201);
     const { id } = await response.json();
     if (typeof id !== 'string') throw new Error('Missing recording session');
     return { url, id };

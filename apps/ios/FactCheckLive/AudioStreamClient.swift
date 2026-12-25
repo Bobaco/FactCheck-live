@@ -183,7 +183,7 @@ struct AudioStreamClient: Sendable {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: sessionRequest())
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure.session }
+        guard let response = response as? HTTPURLResponse, [200, 201].contains(response.statusCode) else { throw Failure.session }
         return try prepared(with: data)
     }
 
