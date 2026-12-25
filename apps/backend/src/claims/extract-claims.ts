@@ -24,6 +24,8 @@ function isRoute(value: unknown): value is Route {
   return routes.some(route => route === value);
 }
 
+const yearAbbreviation = /(?:^|[^\p{L}])г\.$/iu;
+
 // Offsets use JS UTF-16 indices, end exclusive. Only the segment completing a
 // claim owns it. Earlier finals supply context, never a second extraction target.
 export function validateClaims(segments: Segment[], output: unknown): ClaimSpan[] {
@@ -60,8 +62,12 @@ export function validateClaims(segments: Segment[], output: unknown): ClaimSpan[
       throw new Error('Incomplete claim span');
     }
     // A clipped qualifier ("15% сред младежите") can change the population.
-    const startsSentence = !before.trim() || /[.!?]\s*$/u.test(before);
-    const endsSentence = !after.trim() || /[.!]$/u.test(quote) || /^\s*[.!]/u.test(after);
+    const left = before.trimEnd();
+    const right = after.trim();
+    // The provider may leave the period in "г." just outside the quote.
+    const ending = /^[.!]/u.test(right) ? quote + right[0] : quote;
+    const startsSentence = !left || (/[.!?]$/u.test(left) && !yearAbbreviation.test(left));
+    const endsSentence = !right || right === '.' || (/[.!]$/u.test(ending) && !yearAbbreviation.test(ending));
     const candidate = normalizeStatistic(item.statistic, quote);
     const statistic = startsSentence && endsSentence && route === 'statistics' ? candidate : null;
     let offset = start;
