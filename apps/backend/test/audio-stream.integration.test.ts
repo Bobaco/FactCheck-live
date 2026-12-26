@@ -14,7 +14,7 @@ import { audioOwner } from '../src/audio/audio-access.js';
 import { SessionStreams } from '../src/sessions/session-streams.js';
 import { EXTRACTION_QUEUE } from '../src/claims/claim-worker.js';
 import { sessionDialect, SessionStore } from '../src/sessions/session-store.js';
-import { dataset } from './eurostat-fixture.js';
+import { dataset, proposedRate } from './eurostat-fixture.js';
 
 // Exercise the real transport and adapter, replacing only Microsoft's network SDK.
 const speech = vi.hoisted(() => ({
@@ -314,7 +314,10 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
 
   test('a streamed final reaches a sourced verdict through both queues before Stop', async () => {
     const quote = 'През 2024 г. безработицата в България беше 15%.';
-    const claims = [{ quote, route: 'statistics', statistic: 'unemployment_rate' }];
+    const claims = [
+      { quote: 'Невалиден цитат.', route: 'statistics', statistic: null },
+      { quote: quote.toLowerCase(), route: 'statistics', statistic: proposedRate(15) },
+    ];
     const localFetch = fetch;
     const request: typeof fetch = async (input, init) => {
       if (input instanceof URL && input.hostname === '127.0.0.1') return localFetch(input, init);

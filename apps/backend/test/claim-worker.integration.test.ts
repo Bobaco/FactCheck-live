@@ -7,7 +7,7 @@ import type { ExtractClaims } from '../src/claims/extract-claims.js';
 import { retryExtraction } from '../src/claims/retry-extraction.js';
 import { SessionStore } from '../src/sessions/session-store.js';
 import type { Recording } from '../src/sessions/session-store.js';
-import { dataset, population, unemployment } from './eurostat-fixture.js';
+import { dataset, population, proposedPopulation, proposedRate, unemployment } from './eurostat-fixture.js';
 
 const serverUrl = process.env.TEST_DATABASE_URL;
 
@@ -127,7 +127,7 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     await restart(async context => {
       inputs.push(context);
       return { claims: context.at(-1) === last
-        ? [{ quote, route: 'statistics', statistic: 'unemployment_rate' }] : [] };
+        ? [{ quote, route: 'statistics', statistic: proposedRate(4.2) }] : [] };
     });
     const stream = await open();
     await append(stream, 'Начало.');
@@ -149,8 +149,8 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
 
   test('keeps separate statistics and jobs when the speaker changes topics', async () => {
     const claims = [
-      { quote: 'През 2024 г. безработицата в България беше 4,2%.', statistic: 'unemployment_rate' },
-      { quote: 'Към 1 януари 2023 г. населението на България е 6 500 000 души.', statistic: 'population' },
+      { quote: 'През 2024 г. безработицата в България беше 4,2%.', statistic: proposedRate(4.2) },
+      { quote: 'Към 1 януари 2023 г. населението на България е 6 500 000 души.', statistic: proposedPopulation(6500000, 2023) },
       { quote: 'Инфлацията в България е 3%.', statistic: null },
     ];
     const extract = vi.fn<ExtractClaims>(async () => ({
@@ -189,7 +189,7 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     const quote = first + ' ' + last;
     const request = vi.fn<typeof fetch>(async () => Response.json(dataset()));
     await restart(async context => ({ claims: context.length === 2
-      ? [{ quote, route: 'statistics', statistic: 'unemployment_rate' }] : [] }), request);
+      ? [{ quote, route: 'statistics', statistic: { ...proposedRate(8.9, 2024, true), country: null } }] : [] }), request);
     const recording = await open();
     await append(recording, first);
     const id = await append(recording, last, 20);
@@ -210,7 +210,7 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
       ...dataset({ ...unemployment, year: 2023 }), value: { 0: 4.2 },
     }));
     await restart(async context => ({ claims: context.at(-1) === quote
-      ? [{ quote, route: 'statistics', statistic: 'unemployment_rate' }] : [] }), request);
+      ? [{ quote, route: 'statistics', statistic: proposedRate(4, 2023, true) }] : [] }), request);
     const recording = await open();
     await append(recording, topic);
     const answer = await append(recording, quote, 20);
@@ -230,7 +230,7 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
 
   test('keeps the published rate and distinguishes 4% from 4,0% on a shared lookup', async () => {
     const claims = ['4%', '4,0%'].map(rate => ({
-      quote: `През 2018 г. безработицата в България беше ${rate}.`, route: 'statistics', statistic: 'unemployment_rate',
+      quote: `През 2018 г. безработицата в България беше ${rate}.`, route: 'statistics', statistic: proposedRate(4, 2018),
     }));
     const request = vi.fn<typeof fetch>(async () => Response.json({
       ...dataset({ ...unemployment, year: 2018 }), value: { 0: 4.2 },
@@ -256,7 +256,7 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
       return Response.json(dataset(series));
     });
     await restart(async context => ({ claims: [{
-      quote: context.at(-1), route: 'statistics', statistic: context.length === 1 ? 'unemployment_rate' : 'population',
+      quote: context.at(-1), route: 'statistics', statistic: context.length === 1 ? proposedRate(4.5, 2020) : proposedPopulation(6500001),
     }] }), request);
     const stream = await open();
     const first = await append(stream, slow);
@@ -282,7 +282,7 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
   test('retries outages, recovers after restart and never rewrites completed evidence', async () => {
     const quote = 'През 2021 г. безработицата в България беше 15%.';
     const extract = vi.fn<ExtractClaims>(async () => ({
-      claims: [{ route: 'statistics', quote, statistic: 'unemployment_rate' }],
+      claims: [{ route: 'statistics', quote, statistic: proposedRate(15, 2021) }],
     }));
     const offline = vi.fn<typeof fetch>(async () => new Response('private provider details', { status: 503 }));
     await restart(extract, offline);
@@ -345,6 +345,20 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     expect((await db.query('select quote from claims where segment_id = $1', [id])).rows).toEqual([{ quote }]);
   }, 20_000);
 
+  test('keeps malformed output retriable manually without repeating the provider call', async () => {
+    const extract = vi.fn<ExtractClaims>(async () => ({ claims: [null] }));
+    await restart(extract);
+    const stream = await open();
+    const id = await append(stream, 'Инфлацията е 6%.');
+    await store.stop(owner, stream.sessionId);
+    await expect.poll(() => state(id), wait).toBe('failed');
+    expect(extract).toHaveBeenCalledTimes(1);
+    extract.mockResolvedValue({ claims: [] });
+    expect(await retryExtraction(queue, id)).toBe(true);
+    await expect.poll(() => state(id), wait).toBe('completed');
+    expect(extract).toHaveBeenCalledTimes(2);
+  }, 25_000);
+
   test.each(['failed', 'purged'])('manually retries a %s job and publishes just once', async status => {
     const quote = 'Инфлацията е 6%.';
     const unavailable = vi.fn<ExtractClaims>().mockRejectedValue(new Error('test outage'));
@@ -376,7 +390,7 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
   test('missing verification queue rolls back claims and completion, then retries after restart', async () => {
     const quote = 'През 2024 г. безработицата в България беше 15%.';
     const extract: ExtractClaims = async context => ({
-      claims: context.at(-1) === quote ? [{ route: 'statistics', quote, statistic: 'unemployment_rate' }] : [],
+      claims: context.at(-1) === quote ? [{ route: 'statistics', quote, statistic: proposedRate(15) }] : [],
     });
     await restart(extract);
     const stream = await open();
