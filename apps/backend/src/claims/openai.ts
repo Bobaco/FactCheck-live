@@ -21,7 +21,9 @@ ${indicators.map(entry => entry.indicator + ' = ' + entry.description + ' (' + e
 Structure one level for one period. Use BG only if explicit in the claim or immediately
 preceding topic or question. If absent, keep the fields with country null. Normalize dates
 and amounts only in statistic. Convert millions and thousands to persons. 01-01 means
-1 January. Set approximate for около, приблизително or горе-долу.
+1 January. In a date, "2020 и 3 година" means 2023, but "2020 и 2023 година" is two years.
+Keep the spoken date verbatim in quote. Omit unrelated introductions, never qualifiers.
+Set approximate for около, приблизително or горе-долу.
 "През 2020 и трета безработицата. На се равнява на около 6,1%." gives
 {"indicator":"unemployment_rate","country":null,"year":2023,"value":6.1,"unit":"percent","approximate":true}.
 Keep the quote with statistic null for ambiguous dates, conflicting context, other countries,

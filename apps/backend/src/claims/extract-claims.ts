@@ -1,4 +1,4 @@
-import { indicators, normalizeStatistic } from './statistics.js';
+import { indicators, isIntroduction, normalizeStatistic, recoverSplitYear } from './statistics.js';
 import type { Statistic } from './statistics.js';
 
 export class PermanentExtractionError extends Error {}
@@ -105,19 +105,19 @@ export function validateClaims(segments: Segment[], output: unknown,
     const ending = /^[.!]/u.test(right) ? quote + right[0] : quote;
     const endsSentence = !right || right === '.' || (/[.!]$/u.test(ending) && !yearAbbreviation.test(ending));
     let statistic: Statistic | null = null;
-    if (route === 'statistics' && item.statistic !== null && endsSentence) {
-      // Restore an omitted lead-in before checking scope. Never drop a subgroup or negation.
+    if (route === 'statistics' && endsSentence) {
+      // Preserve the quoted span unless a meaningful prefix needs checking.
       const boundary = Math.max(before.lastIndexOf('.'), before.lastIndexOf('!'), before.lastIndexOf('?'));
       const prefix = before.slice(boundary + 1).trimStart();
-      const full = prefix + quote;
+      const full = isIntroduction(prefix) ? quote : prefix + quote;
       if (full.length <= 1_000) {
         const earlier = before.slice(0, start - prefix.length).trimEnd();
         const candidate = groundedStatistic(item.statistic, full, earlier);
         if (candidate && (!yearAbbreviation.test(earlier) || candidate.context)) {
           statistic = candidate;
-          start -= prefix.length;
+          start = end - full.length;
           quote = full;
-        } else {
+        } else if (item.statistic !== null) {
           rejected?.('unconfirmed_statistic');
         }
       }
@@ -138,6 +138,7 @@ export function validateClaims(segments: Segment[], output: unknown,
 }
 
 function groundedStatistic(proposal: unknown, quote: string, before: string) {
+  if (proposal === null) return recoverSplitYear(quote);
   if (!proposal || typeof proposal !== 'object' || Object.keys(proposal).length !== 6 ||
       !('indicator' in proposal) || !('country' in proposal) || !('year' in proposal) ||
       !('value' in proposal) || !('unit' in proposal) || !('approximate' in proposal) ||

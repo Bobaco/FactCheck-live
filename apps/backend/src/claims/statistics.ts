@@ -33,10 +33,13 @@ const periods = {
   january_1: /(?:^| )(?:към|на) (?:(?:0?1|първи) януари |01\.01\.)((?:19|20)\d{2})(?: година| г\.?)?(?= |$)/u,
 };
 
-// Accept a decade plus a feminine ordinal in a date, never two calendar years.
+// Azure sometimes emits the final ordinal as a digit. Require a singular year
+// marker for digits, so two dates or a duration cannot become a single year.
+const splitYear = /((?:^| )(?:през|за|януари) )(20[12])0 и ([1-9])(?= (?:година|г\.?)(?: |$))/u;
 const ordinals = ['първа', 'втора', 'трета', 'четвърта', 'пета', 'шеста', 'седма', 'осма', 'девета'];
 function normalizeYear(text: string) {
-  return text.replace(/((?:^| )(?:през|за|януари) )((?:19|20)\d{2})-та(?= |$)/u, '$1$2')
+  return text.replace(splitYear, '$1$2$3')
+    .replace(/((?:^| )(?:през|за|януари) )((?:19|20)\d{2})-та(?= |$)/u, '$1$2')
     .replace(/((?:^| )(?:през|за|януари) )(20[12]0|2, 20|две хиляди (?:и )?два(?:десет|йсет)) и ([а-я]+)(?= |$)/u,
       (original, prefix: string, decade: string, ordinal: string) => {
         const index = ordinals.indexOf(ordinal);
@@ -82,6 +85,17 @@ const parseValue = {
   },
 };
 
+// Azure split numeric years sometimes cause a null model proposal. Require
+// complete, explicit scope in the quote itself before recovering a statistic.
+export function recoverSplitYear(quote: string): Statistic | null {
+  if (!splitYear.test(quote.toLowerCase())) return null;
+  for (const definition of indicators) {
+    const direct = parseStatement(definition, quote);
+    if (direct?.normalizedYear && direct.country && !direct.uncertainWording) return direct;
+  }
+  return null;
+}
+
 // The model selects a definition. All numbers must come from the verified quote.
 // Leave qualifiers in place so subgroups, negations and changes fail the exact match.
 export function normalizeStatistic(id: unknown, quote: string, before = ''): Statistic | null {
@@ -101,24 +115,30 @@ export function normalizeStatistic(id: unknown, quote: string, before = ''): Sta
   return contextual && { ...contextual, context };
 }
 
-// Strip only introductions that do not restrict the statistic. A short speech
-// fragment before a self-contained, dated claim can support a reference only.
+// Only discard a complete, neutral transition. Additional scope ("сред младите",
+// "в София", etc.) must stay attached to the claim for validation.
+export function isIntroduction(text: string) {
+  const lead = text.toLowerCase().replace(/[,\s]+/gu, ' ').trim();
+  return /^(?:и така|всъщност|например|разбира се|искам да отбележа че)$/u.test(lead)
+    || /^(?:по данни на|според) (?:евростат|нси)$/u.test(lead)
+    || /^(?:нека |да )?(?:обаче )?(?:се върнем|погледнем) (?:малко )?(?:по[- ]?)?назад$/u.test(lead)
+    || /^ако (?:погледнем|разгледаме|видим)(?: обаче)?(?: официалните)?(?: ситуацията| данните| данни| цифрите)?(?: (?:малко )?по[- ]назад)?$/u.test(lead)
+    || /^(?:що се отнася до|(?:нека |да )?поговорим за|(?:друг )?(?:сериозен )?проблем е) (?:пазара на труда|демографията|демографската криза|икономиката)$/u.test(lead);
+}
+
 function statementBody(text: string) {
-  const clean = text
-    .replace(/^(?:и така|всъщност|например|разбира се|искам да отбележа че) /u, '')
-    .replace(/^(?:по данни на|според) (?:евростат|нси) /u, '')
-    .replace(/^ако (?:погледнем|разгледаме|видим) (?:обаче )?(?:(?:ситуацията|данните|цифрите) )?(?:(?:малко )?по[- ]назад )?/u, '')
-    .replace(/^(?:говорим|говоря|става дума|нека поговорим) за българия /u, 'в българия ');
-  const lead = /^(.{1,100}?) (?=(?:през|за|към) (?:\d{4}|1 януари) )/u.exec(clean);
-  if (!lead || countryPattern.test(lead[1]) || !countryPattern.test(clean.slice(lead[0].length))) {
-    return { body: clean, uncertain: false };
+  const clean = text.replace(/^(?:говорим|говоря|става дума|нека поговорим) за българия /u, 'в българия ');
+  const lead = /^(.{1,120}?) (?=(?:\d|през |за \d|към |на (?:\d|първи)|в българия |безработицата |населението ))/u.exec(clean);
+  if (!lead) return { body: clean, uncertain: false };
+  const body = clean.slice(lead[0].length);
+  if (isIntroduction(lead[1])) return { body, uncertain: false };
+  // Short, unrecognized speech fragments permit a reference only.
+  const fragment = /^[а-я-]+(?: [а-я-]+){0,3}$/u.test(lead[1]);
+  const scope = /(?:^| )(?:не|нито|няма|само|сред|при|на|в|за|от|до|под|над|спрямо|ако|че|без|през|към|между|безработица\S*|население\S*)(?: |$)/u;
+  if (fragment && !scope.test(lead[1]) && /^(?:през|за|към) /u.test(body) && countryPattern.test(body)) {
+    return { body, uncertain: true };
   }
-  const topic = lead[1].replace(/^(?:нека |да )?(?:поговорим|говорим) за /u, '');
-  if (!/^[а-я-]+(?: [а-я-]+){0,3}$/u.test(topic) ||
-      /(?:^| )(?:не|нито|няма|само|сред|при|на|в|за|от|до|под|над|спрямо|ако|че|без|през|към|между|безработица\S*|население\S*)(?: |$)/u.test(topic)) {
-    return { body: clean, uncertain: false };
-  }
-  return { body: clean.slice(lead[0].length), uncertain: true };
+  return { body: clean, uncertain: false };
 }
 
 function parseStatement({ indicator, period, unit, subject }: Indicator, quote: string): Statistic | null {

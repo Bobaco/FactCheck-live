@@ -265,3 +265,38 @@ test('keeps Azure sentence breaks and offsets when the model omits a period acro
     statistic: { year: 2024, value: 8.9, country: null, uncertainWording: true },
   });
 });
+
+test.each([
+  ['Ако погледнем официалните данни ', 'през 2020 и четвърта година, безработицата в България беше 4.2%.', proposedRate(4.2)],
+  ['Нека обаче се върнем малко назад ', 'през 2020 и 3 година безработицата в България беше 15%.', proposedRate(15, 2023)],
+  ['Друг сериозен проблем е демографската криза ', 'към 01-01 2020 и четвърта година населението на България беше 8 милиона души.', proposedPopulation(8000000)],
+  ['Що се отнася до пазара на труда ', 'през 2020 и четвърта година безработицата в България беше около 4%.', proposedRate(4, 2024, true)],
+  ['', 'През 2020 и 2 година безработицата в България беше приблизително 12%.', proposedRate(12, 2022, true)],
+] as const)('checks a spoken claim with or without the introduction (%#)', (prefix, fact, statistic) => {
+  const text = prefix + fact;
+  for (const quote of [text, fact]) {
+    const [result] = validateClaims([{ id: 's', text }], { claims: [{ route: 'statistics', quote, statistic }] });
+    expect(result.quote).toBe(quote);
+    expect(result.start_offset).toBe(text.indexOf(quote));
+    expect(result.statistic).toMatchObject({ year: statistic.year, value: statistic.value, normalizedYear: true });
+    expect(Boolean(result.statistic?.approximate)).toBe(statistic.approximate);
+    expect(result.statistic?.uncertainWording).toBeUndefined();
+  }
+});
+
+test('recovers a split numeric year from an otherwise complete statistical quote', () => {
+  const quote = 'През 2020 и 3 година безработицата в България беше 15%.';
+  const [result] = validateClaims([{ id: 's', text: quote }], { claims: [{ ...claim, quote }] });
+  expect(result.statistic).toMatchObject({ year: 2023, value: 15, normalizedYear: true });
+});
+
+test.each([
+  'Сред младежите ', 'Не е вярно, че ', 'Що се отнася до пазара на труда в София ',
+  'Ако погледнем данните за жените ', 'Спрямо 2021 година ',
+])('keeps restrictions before the quote (%s)', prefix => {
+  const quote = 'през 2020 и 3 година безработицата в България беше 15%.';
+  for (const statistic of [null, proposedRate(15, 2023)]) {
+    const [result] = validateClaims([{ id: 's', text: prefix + quote }], { claims: [{ ...claim, quote, statistic }] });
+    expect(result.statistic).toBeNull();
+  }
+});

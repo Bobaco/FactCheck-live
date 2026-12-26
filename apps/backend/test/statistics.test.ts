@@ -97,3 +97,8 @@ test.each([
   expect(normalizeStatistic('population', `На 01-01-2024 населението на България беше ${amount} души.`))
     .toMatchObject({ year: 2024, country: 'BG', value });
 });
+
+test.each(['2020 и 3', '2020 и 12 година', '2020 и 2023 година', '2021 и 3 година', '2020 и 3 години'])(
+  'does not combine an ambiguous pair of numbers (%s)', date => {
+    expect(normalizeStatistic('unemployment_rate', `През ${date} безработицата в България беше 15%.`)).toBeNull();
+  });
