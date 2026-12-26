@@ -5,7 +5,7 @@ import type { Kysely } from 'kysely';
 import { fromKysely } from 'pg-boss';
 import type { PgBoss } from 'pg-boss';
 import type { Database } from '../sessions/session-store.js';
-import { validateClaims } from './extract-claims.js';
+import { PermanentExtractionError, validateClaims } from './extract-claims.js';
 import type { ExtractClaims } from './extract-claims.js';
 
 export const EXTRACTION_QUEUE = 'extract-claims';
@@ -13,18 +13,20 @@ export const VERIFICATION_QUEUE = 'verify-claims';
 
 export async function startClaimWorker(db: Kysely<Database>, boss: PgBoss, extract: ExtractClaims) {
   await boss.createQueue(VERIFICATION_QUEUE, { retryLimit: 2, retryDelay: 2 });
-  await boss.work<unknown>(EXTRACTION_QUEUE, { pollingIntervalSeconds: 1 }, async jobs => {
-    for (const { id, data, signal } of jobs) {
-      if (!data || typeof data !== 'object' || !('segmentId' in data) || data.segmentId !== id) {
-        throw new Error('Invalid extraction job');
-      }
-      try {
-        await processSegment(db, boss, extract, id, signal);
-      } catch {
-        // pg-boss retains failure details. Never copy provider payloads or SQL errors into jobs.
-        Logger.error(`Extraction failed for segment ${id}`, 'ClaimExtraction');
-        throw new Error('Claim extraction failed');
-      }
+  await boss.work(EXTRACTION_QUEUE, { pollingIntervalSeconds: 1, perJobResults: true }, async ([job]) => {
+    const { id, data, signal } = job;
+    if (!data || typeof data !== 'object' || !('segmentId' in data) || data.segmentId !== id) {
+      return [{ id, status: 'deadletter', output: { reason: 'invalid_job' } }];
+    }
+    try {
+      await processSegment(db, boss, extract, id, signal);
+      return [{ id, status: 'completed' }];
+    } catch (error) {
+      // pg-boss retains outputs. Only expose controlled reasons, never provider payloads or SQL.
+      const permanent = error instanceof PermanentExtractionError;
+      const reason = permanent ? error.message : signal.aborted ? 'aborted' : 'processing_failed';
+      Logger.error({ segmentId: id, reason }, 'ClaimExtraction');
+      return [{ id, status: permanent ? 'deadletter' : 'failed', output: { reason } }];
     }
   });
 }
@@ -45,7 +47,8 @@ async function processSegment(db: Kysely<Database>, boss: PgBoss, extract: Extra
   if (segments.at(-1)?.id !== id) return;
   signal.throwIfAborted();
   const output = await extract(segments.map(segment => segment.text), signal);
-  const claims = validateClaims(segments, output);
+  const claims = validateClaims(segments, output, reason =>
+    Logger.warn({ segmentId: id, reason }, 'ClaimExtraction'));
   signal.throwIfAborted();
 
   await db.transaction().execute(async trx => {

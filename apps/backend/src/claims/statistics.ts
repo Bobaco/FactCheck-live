@@ -5,7 +5,7 @@ export const indicators = [
     period: 'annual',
     unit: 'percent',
     eurostat: { dataset: 'une_rt_a', unit: 'PC_ACT', age: 'Y15-74' },
-    subject: /^(?:(?:нивото|равнището|процентът) на )?безработица(?:та)?\.? /u,
+    subject: /(?:^| )(?:(?:нивото|равнището|процентът) на )?безработица(?:та)?\.?(?= |$)/u,
   },
   {
     indicator: 'population',
@@ -13,7 +13,7 @@ export const indicators = [
     period: 'january_1',
     unit: 'persons',
     eurostat: { dataset: 'demo_pjan', unit: 'NR', age: 'TOTAL' },
-    subject: /^населението\.? /u,
+    subject: /(?:^| )населението\.?(?= |$)/u,
   },
 ] as const;
 
@@ -51,7 +51,7 @@ const countryPattern = /(?:^| )(?:в|на) българия\.?(?= |$)/u;
 function topicPrefix(context: string, definition: Indicator, answer: string) {
   const topic = context.toLowerCase().replace(/\s+/gu, ' ').replace(/[?!]$/u, '').replace(/\.$/u, '');
   const question = /^какв[ао] (?:беше|е) (безработицата|населението) (.+)$/u.exec(topic);
-  if (question && (!context.endsWith('?') || !definition.subject.test(question[1] + ' '))) return null;
+  if (question && (!context.endsWith('?') || !definition.subject.test(question[1]))) return null;
   const focus = question ? question[2] : topic.replace(/^(?:(?:говорим|говоря|става дума|да поговорим|а) )?за /u, '');
   const scope = focus.replace(/^българия(?= |$)/u, 'в българия').replace(/^(?=\d{4}(?: |$))/u, 'през ');
   // A topic may supply scope, never a claimed value, predicate, subgroup or negation.
@@ -64,6 +64,11 @@ function topicPrefix(context: string, definition: Indicator, answer: string) {
 
 const parseValue = {
   persons(text: string) {
+    const scaled = /^(\d{1,3})(?:[.,](\d{1,3}))? (милиона|хиляди)(?: души| жители| човека)?$/u.exec(text);
+    if (scaled) {
+      const places = scaled[3] === 'милиона' ? 6 : 3;
+      return Number(scaled[1] + (scaled[2] ?? '').padEnd(places, '0'));
+    }
     const count = /^(\d{1,3}(?: \d{3})+|\d+)(?: души| жители| човека)?$/u.exec(text);
     if (!count) return null;
     const value = Number(count[1].replaceAll(' ', ''));
@@ -96,29 +101,55 @@ export function normalizeStatistic(id: unknown, quote: string, before = ''): Sta
   return contextual && { ...contextual, context };
 }
 
-function parseStatement({ indicator, period, unit, subject }: Indicator, quote: string): Statistic | null {
-  const original = quote.toLowerCase().replace(/\s+/gu, ' ').replace(/[.!]$/u, '');
-  const text = normalizeYear(original);
-  const date = periods[period].exec(text);
-  if (!date) return null;
-  const withoutDate = text.replace(date[0], '').trim();
-  const country = countryPattern.test(withoutDate) ? 'BG' : null;
+// Strip only introductions that do not restrict the statistic. A short speech
+// fragment before a self-contained, dated claim can support a reference only.
+function statementBody(text: string) {
+  const clean = text
+    .replace(/^(?:и така|всъщност|например|разбира се|искам да отбележа че) /u, '')
+    .replace(/^(?:по данни на|според) (?:евростат|нси) /u, '')
+    .replace(/^ако (?:погледнем|разгледаме|видим) (?:обаче )?(?:(?:ситуацията|данните|цифрите) )?(?:(?:малко )?по[- ]назад )?/u, '')
+    .replace(/^(?:говорим|говоря|става дума|нека поговорим) за българия /u, 'в българия ');
+  const lead = /^(.{1,100}?) (?=(?:през|за|към) (?:\d{4}|1 януари) )/u.exec(clean);
+  if (!lead || countryPattern.test(lead[1]) || !countryPattern.test(clean.slice(lead[0].length))) {
+    return { body: clean, uncertain: false };
+  }
+  const topic = lead[1].replace(/^(?:нека |да )?(?:поговорим|говорим) за /u, '');
+  if (!/^[а-я-]+(?: [а-я-]+){0,3}$/u.test(topic) ||
+      /(?:^| )(?:не|нито|няма|само|сред|при|на|в|за|от|до|под|над|спрямо|ако|че|без|през|към|между|безработица\S*|население\S*)(?: |$)/u.test(topic)) {
+    return { body: clean, uncertain: false };
+  }
+  return { body: clean.slice(lead[0].length), uncertain: true };
+}
 
+function parseStatement({ indicator, period, unit, subject }: Indicator, quote: string): Statistic | null {
+  const cleaned = quote.toLowerCase().replace(/\s+/gu, ' ').trim().replace(/[.!]$/u, '')
+    .replace(/(?<!\d), |, (?=[а-я])/gu, ' ')
+    .replace(/(?<= )01[-/]01(?:[-/]| )(?=\d{4})/u, '1 януари ');
+  const normalized = normalizeYear(cleaned);
+  const { body, uncertain } = statementBody(normalized);
+  const date = periods[period].exec(body);
+  if (!date) return null;
+  const withoutDate = body.replace(date[0], '').trim();
+  const country = countryPattern.test(withoutDate) ? 'BG' : null;
   const statement = withoutDate.replace(countryPattern, '').trim();
   if (!subject.test(statement)) return null;
-  const uncertainWording = /\. на се равнява на /u.test(text);
-  const predicate = statement.replace(subject, '');
-  const assertion = /^(?:е била|е било|е|бе|беше|възлиза на|се равнява на) (.+)$/u.exec(
-    uncertainWording ? predicate.replace(/^на /u, '') : predicate,
-  );
-  if (!assertion) return null;
-  const amount = assertion[1].replace(/^(?:около|приблизително|горе-долу) /u, '');
+
+  // Check each field independently of word order. Anything left over (e.g.
+  // "сред младежите", "не", "над", a second value) prevents an exact match.
+  const noisyVerb = /\. на се равнява на /u.test(body);
+  const rest = statement.replace(subject, '').trim();
+  const predicate = /(?:^| )(?:е била|е било|е|бе|беше|възлиза на|възлизаше на|се равнява на|се равняваше на)(?= |$)/u;
+  const phrase = noisyVerb ? rest.replace(/^на /u, '') : rest;
+  const verb = predicate.exec(phrase);
+  if (verb && verb.index && verb.index + verb[0].length !== phrase.length) return null;
+  const assertion = phrase.replace(predicate, '').trim();
+  const amount = assertion.replace(/^(?:около|приблизително|горе-долу) /u, '');
   const value = parseValue[unit](amount);
   if (value === null) return null;
   return {
     indicator, country, period, year: Number(date[1]), value, unit,
-    ...(text !== original && { normalizedYear: true }),
-    ...(assertion[1] !== amount && { approximate: true }),
-    ...(uncertainWording && { uncertainWording: true }),
+    ...(normalized !== cleaned && { normalizedYear: true }),
+    ...(assertion !== amount && { approximate: true }),
+    ...(noisyVerb || uncertain || !verb ? { uncertainWording: true } : {}),
   };
 }
