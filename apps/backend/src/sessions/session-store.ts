@@ -7,11 +7,12 @@ import { Migrator } from 'kysely/migration';
 import { Pool } from 'pg';
 import { fromKysely, PgBoss } from 'pg-boss';
 import type { FinalPhrase } from '../audio/azure-speech.js';
-import { EXTRACTION_QUEUE, startClaimWorker } from '../claims/claim-worker.js';
+import { EXTRACTION_QUEUE, VERIFICATION_QUEUE, startClaimWorker } from '../claims/claim-worker.js';
 import type { ClaimSpan, ExtractClaims } from '../claims/extract-claims.js';
 import { startVerificationWorker } from '../claims/verification-worker.js';
 import type { Assessment } from '../claims/verify-claim.js';
 import { EurostatCache } from '../evidence/eurostat-cache.js';
+import type { SessionResults } from './session-results.js';
 import { up as addClaimStatistic } from './migrations/add-claim-statistic.js';
 import { up as createClaimVerifications } from './migrations/create-claim-verifications.js';
 import { up as createClaims } from './migrations/create-claims.js';
@@ -157,6 +158,64 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
     await this.db.insertInto('recording_sessions')
       .values({ id, owner_id: owner, stopped_at: null, interrupted_at: null }).execute();
     return id;
+  }
+
+  async results(owner: string, id: string): Promise<SessionResults | undefined> {
+    await this.requireReady();
+    // Read both stages in one snapshot. Otherwise Stop could observe extraction
+    // finishing between reads and miss the newly queued checks.
+    const rows = await this.db.selectFrom('recording_sessions as s')
+      .leftJoin('transcript_segments as t', 't.session_id', 's.id')
+      .leftJoin('claims as c', 'c.segment_id', 't.id')
+      .leftJoin('claim_verifications as v', 'v.claim_id', 'c.id')
+      .where('s.id', '=', id).where('s.owner_id', '=', owner)
+      .select([
+        't.extraction_enabled', 't.extracted_at', 'c.id', 'c.quote', 'c.statistic',
+        'v.status', 'v.verdict', 'v.reason', 'v.evidence',
+        sql<number | null>`abs((c.statistic->>'value')::numeric - (v.evidence->>'value')::numeric)::float8`.as('difference'),
+        sql<boolean>`case
+          when c.id is not null and v.status is null then exists (
+            select 1 from pgboss.job where name = ${VERIFICATION_QUEUE} and id = c.id
+              and state in ('created', 'retry', 'active'))
+          when t.extraction_enabled and t.extracted_at is null then exists (
+            select 1 from pgboss.job where name = ${EXTRACTION_QUEUE} and id = t.id
+              and state in ('created', 'retry', 'active'))
+          else false end`.as('pending'),
+      ])
+      .orderBy('t.sequence').orderBy('c.start_offset').orderBy('c.id').execute();
+    if (!rows.length) return;
+
+    const claims: SessionResults['claims'] = [];
+    let pendingExtractions = 0;
+    let failedExtractions = 0;
+    let disabledSegments = 0;
+    for (const row of rows) {
+      if (row.extraction_enabled === false) disabledSegments++;
+      else if (row.extraction_enabled && !row.extracted_at) {
+        if (row.pending) pendingExtractions++;
+        else failedExtractions++;
+      }
+      const { id, quote, statistic, evidence, verdict, difference } = row;
+      if (!id || quote === null) continue;
+      const status = row.status ?? (row.pending ? 'pending' : 'failed');
+      claims.push({
+        id, quote, status, verdict, difference,
+        reason: status === 'failed' ? 'verification_failed' : row.reason,
+        statistic: statistic && {
+          indicator: statistic.indicator, period: statistic.period, year: statistic.year,
+          country: statistic.country, value: statistic.value, unit: statistic.unit,
+          approximate: Boolean(statistic.approximate), normalizedYear: Boolean(statistic.normalizedYear),
+        },
+        evidence: evidence && {
+          publisher: evidence.publisher, url: evidence.url, country: evidence.dimensions.geo,
+          value: evidence.value, flags: evidence.flags,
+        },
+      });
+    }
+    return {
+      hasPendingWork: pendingExtractions > 0 || claims.some(claim => claim.status === 'pending'),
+      pendingExtractions, failedExtractions, disabledSegments, claims,
+    };
   }
 
   async stop(owner: string, id: string) {

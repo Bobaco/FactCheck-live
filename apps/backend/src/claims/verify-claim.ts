@@ -9,11 +9,15 @@ type Snapshot = Omit<EurostatObservation, 'updated' | 'retrievedAt'> & {
   retrievedAt: string;
 };
 
+export const assessmentReasons = [
+  'exact_match', 'rounded_match', 'different_value', 'unsupported_route', 'no_exact_statistic',
+  'missing_value', 'flagged_value', 'missing_country', 'uncertain_wording',
+  'approximate_match', 'approximate_difference',
+] as const;
+
 export interface Assessment {
   verdict: 'SUPPORTED' | 'REFUTED' | 'INSUFFICIENT_EVIDENCE';
-  reason: 'exact_match' | 'rounded_match' | 'different_value' | 'unsupported_route' | 'no_exact_statistic' |
-    'missing_value' | 'flagged_value' | 'missing_country' | 'uncertain_wording' |
-    'approximate_match' | 'approximate_difference';
+  reason: typeof assessmentReasons[number];
   evidence: Snapshot | null;
 }
 

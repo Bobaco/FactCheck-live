@@ -197,6 +197,13 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
       verdict: 'INSUFFICIENT_EVIDENCE', reason: 'missing_country',
       evidence: { value: 4.5, dimensions: { geo: 'BG', time: '2024' } },
     }]);
+    expect(await store.results(owner, recording.sessionId)).toMatchObject({
+      hasPendingWork: false, claims: [{
+        quote, verdict: 'INSUFFICIENT_EVIDENCE', reason: 'missing_country', difference: 4.4,
+        statistic: { year: 2024, normalizedYear: true, approximate: true, country: null },
+        evidence: { country: 'BG', value: 4.5 },
+      }],
+    });
     const { rows } = await db.query('select quote, statistic from claims where segment_id = $1', [id]);
     expect(rows).toMatchObject([{ quote, statistic: {
       year: 2024, normalizedYear: true, approximate: true, country: null, value: 8.9,
@@ -218,6 +225,9 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     await expect.poll(() => results(answer), wait).toMatchObject([{
       verdict: 'SUPPORTED', reason: 'approximate_match', evidence: { value: 4.2, dimensions: { time: '2023' } },
     }]);
+    const live = await store.results(owner, recording.sessionId);
+    expect(live?.claims[0]).toMatchObject({ quote, reason: 'approximate_match', difference: 0.2 });
+    expect(JSON.stringify(live)).not.toContain(topic);
     await expect.poll(() => results(afterGap), wait).toMatchObject([{
       verdict: 'INSUFFICIENT_EVIDENCE', evidence: null,
     }]);
@@ -233,13 +243,20 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
       quote: `През 2018 г. безработицата в България беше ${rate}.`, route: 'statistics', statistic: proposedRate(4, 2018),
     }));
     const request = vi.fn<typeof fetch>(async () => Response.json({
-      ...dataset({ ...unemployment, year: 2018 }), value: { 0: 4.2 },
+      ...dataset({ ...unemployment, year: 2018 }), value: { 0: 4.2 }, status: { 0: 'b' },
     }));
     await restart(async () => ({ claims }), request);
-    const id = await append(await open(), claims.map(c => c.quote).join(' '));
+    const stream = await open();
+    const id = await append(stream, claims.map(c => c.quote).join(' '));
     await expect.poll(() => results(id), wait).toMatchObject([
       { verdict: 'SUPPORTED', reason: 'rounded_match', evidence: { value: 4.2 } },
       { verdict: 'REFUTED', reason: 'different_value', evidence: { value: 4.2 } },
+    ]);
+    const snapshot = await store.results(owner, stream.sessionId);
+    expect(snapshot?.claims).toMatchObject([
+      { quote: claims[0].quote, reason: 'rounded_match', statistic: { value: 4 }, difference: 0.2,
+        evidence: { value: 4.2, flags: 'b' } },
+      { quote: claims[1].quote, reason: 'different_value', difference: 0.2 },
     ]);
     expect(request).toHaveBeenCalledTimes(1);
   }, 20_000);
@@ -260,12 +277,21 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     }] }), request);
     const stream = await open();
     const first = await append(stream, slow);
+    const snapshot = () => store.results(owner, stream.sessionId);
     try {
       await expect.poll(() => request.mock.calls.length, wait).toBe(1);
       const second = await append(stream, fast, 20);
       await expect.poll(() => results(second), wait).toMatchObject([{ verdict: 'REFUTED' }]);
       expect(await results(first)).toEqual([]);
+      const during = await snapshot();
+      expect(during).toMatchObject({
+        hasPendingWork: true, claims: [
+          { quote: slow, status: 'pending', verdict: null, reason: null, evidence: null, difference: null },
+          { quote: fast, status: 'completed', verdict: 'REFUTED', difference: 1, statistic: { unit: 'persons' } },
+        ],
+      });
       expect(await store.stop(owner, stream.sessionId)).toBe(true);
+      expect(await snapshot()).toEqual(during);
     } finally {
       release();
     }
@@ -277,6 +303,12 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
         updated: '2025-03-01T09:00:00.000Z', retrievedAt: expect.any(String),
       },
     }]);
+    expect(await snapshot()).toMatchObject({
+      hasPendingWork: false, claims: [
+        { quote: slow, status: 'completed', verdict: 'SUPPORTED', difference: 0 },
+        { quote: fast, status: 'completed', verdict: 'REFUTED' },
+      ],
+    });
   }, 30_000);
 
   test('retries outages, recovers after restart and never rewrites completed evidence', async () => {
@@ -292,6 +324,9 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     await expect.poll(() => results(segment), { ...wait, timeout: 20_000 }).toMatchObject([{
       status: 'failed', verdict: null, reason: 'verification_failed', evidence: null,
     }]);
+    expect(await store.results(owner, stream.sessionId)).toMatchObject({
+      hasPendingWork: false, claims: [{ status: 'failed', verdict: null, reason: 'verification_failed' }],
+    });
     expect(offline).toHaveBeenCalledTimes(3);
     const [{ claim_id: id }] = await results(segment);
     const job = async () => (await queue.findJobs(VERIFICATION_QUEUE, { id }))[0];
@@ -335,6 +370,9 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
       expect(await store.stop(owner, stream.sessionId)).toBe(true);
       await restart();
       expect(await state(id)).toBe('created');
+      expect(await store.results(owner, stream.sessionId)).toMatchObject({
+        hasPendingWork: true, pendingExtractions: 1, failedExtractions: 0, claims: [],
+      });
       expect(extract).not.toHaveBeenCalled();
     } finally {
       await db.query('DROP TRIGGER reject_verification_queue ON pgboss.queue');
@@ -371,6 +409,9 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
 
     await restart();
     if (status === 'purged') await queue.deleteJob(EXTRACTION_QUEUE, id);
+    expect(await store.results(owner, stream.sessionId)).toMatchObject({
+      hasPendingWork: false, pendingExtractions: 0, failedExtractions: 1, claims: [],
+    });
     expect(await retryExtraction(queue, id)).toBe(true);
     const [job] = await queue.findJobs(EXTRACTION_QUEUE, { id });
     expect(job.state).toBe(status === 'purged' ? 'created' : 'retry');

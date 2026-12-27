@@ -1,9 +1,10 @@
 import {
-  Controller, Headers, HttpCode, Inject, NotFoundException, Optional, Param,
-  ParseUUIDPipe, Post, Res, UnauthorizedException,
+  Controller, Get, Header, Headers, HttpCode, Inject, NotFoundException, Optional, Param,
+  ParseUUIDPipe, Post, Res, ServiceUnavailableException, UnauthorizedException,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiResponse } from '@nestjs/swagger';
 import { audioOwner } from '../audio/audio-access.js';
+import { SessionResults } from './session-results.js';
 import { SessionStore } from './session-store.js';
 import { SessionStreams } from './session-streams.js';
 
@@ -40,6 +41,25 @@ export class SessionsController {
     if (this.store) return { id: await this.store.start(owner) };
     response.status(200);
     return { id: null };
+  }
+
+  @Get(':id/results')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Read live results for your session, including after Stop',
+    description: 'Poll every two seconds in the foreground while recording or awaiting checks. Replace the previous snapshot.' })
+  @ApiParam({ name: 'id', format: 'uuid', description: 'Recording session UUID v4' })
+  @ApiResponse({ status: 200, type: SessionResults, description: 'Current claims and processing state' })
+  @ApiResponse({ status: 400, description: 'Invalid UUID v4' })
+  @ApiResponse({ status: 404, description: 'Session not found for this owner' })
+  async results(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    const owner = requireOwner(authorization);
+    if (!this.store) throw new ServiceUnavailableException('Session storage unavailable');
+    const snapshot = await this.store.results(owner, id);
+    if (!snapshot) throw new NotFoundException();
+    return snapshot;
   }
 
   // The client drains the WebSocket first. Pending extraction jobs survive Stop.

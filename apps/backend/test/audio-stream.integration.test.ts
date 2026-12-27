@@ -216,13 +216,26 @@ function sessionRequest(url: URL, path = '', secret = token) {
   return fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${secret}` } });
 }
 
-test('documents authenticated session creation and stop', async () => {
+function sessionResults(url: URL, id: string, secret = token) {
+  const endpoint = new URL('/v1/sessions/' + id + '/results', url);
+  endpoint.protocol = 'http:';
+  return fetch(endpoint, { headers: { Authorization: `Bearer ${secret}` } });
+}
+
+test('documents authenticated session creation, results and stop', async () => {
   await start();
   const spec = await (await fetch(new URL('/openapi.json', await app?.getUrl()))).json();
   expect(spec.components.securitySchemes.bearer.scheme).toBe('bearer');
   const create = spec.paths['/v1/sessions'].post;
   const stop = spec.paths['/v1/sessions/{id}/stop'].post;
-  for (const operation of [create, stop]) expect(operation.security).toEqual([{ bearer: [] }]);
+  const results = spec.paths['/v1/sessions/{id}/results'].get;
+  expect(Object.keys(results.responses)).toEqual(['200', '400', '401', '404', '503']);
+  expect(results.responses[200].content['application/json'].schema.$ref).toBe('#/components/schemas/SessionResults');
+  expect(spec.components.schemas.SessionResults.properties.claims.items.$ref).toBe('#/components/schemas/LiveClaim');
+  expect(spec.components.schemas.LiveClaim.properties.reason.enum)
+    .toEqual(expect.arrayContaining(['rounded_match', 'missing_country', 'verification_failed', null]));
+  expect(spec.components.schemas.LiveClaim.properties.status.enum).toEqual(['pending', 'completed', 'failed']);
+  for (const operation of [create, stop, results]) expect(operation.security).toEqual([{ bearer: [] }]);
   expect(Object.keys(create.responses)).toEqual(['200', '201', '401', '503']);
   expect(Object.keys(stop.responses)).toEqual(['204', '400', '401', '404', '503']);
 });
@@ -233,6 +246,8 @@ test('requires pairing even in explicit transcription-only mode', async () => {
   const response = await sessionRequest(url);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ id: null });
+  expect((await sessionResults(url, randomUUID(), 'bad')).status).toBe(401);
+  expect((await sessionResults(url, randomUUID())).status).toBe(503);
 });
 
 test('a configured but unavailable database does not silently disable persistence', async () => {
@@ -333,6 +348,12 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
     vi.stubEnv('CLAIM_EXTRACTION_ENABLED', 'true');
     vi.stubEnv('OPENAI_API_KEY', 'offline');
     const { url, id } = await begin('development');
+    const empty = await sessionResults(url, id);
+    expect(empty.status).toBe(200);
+    expect(empty.headers.get('cache-control')).toBe('no-store');
+    expect(await empty.json()).toEqual({
+      hasPendingWork: false, pendingExtractions: 0, failedExtractions: 0, disabledSegments: 0, claims: [],
+    });
     const client = stream(url, id);
     try {
       await once(client, 'open');
@@ -346,6 +367,16 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
         where t.session_id = $1`, [id])).rows, { timeout: 8000, interval: 100 }).toMatchObject([{
         quote, verdict: 'REFUTED', evidence: { publisher: 'Eurostat', dataset: 'une_rt_a', value: 4.5 },
       }]);
+      const snapshot = await (await sessionResults(url, id)).json();
+      expect(snapshot).toMatchObject({
+        hasPendingWork: false,
+        claims: [{
+          id: expect.any(String), quote, status: 'completed', verdict: 'REFUTED', reason: 'different_value',
+          statistic: { value: 15, unit: 'percent', year: 2024 }, difference: 10.5,
+          evidence: { publisher: 'Eurostat', value: 4.5, url: expect.stringMatching(/^https:\/\/ec\.europa\.eu\//) },
+        }],
+      });
+      expect(await (await sessionResults(url, id)).json()).toEqual(snapshot);
       expect(client.readyState).toBe(WebSocket.OPEN);
     } finally {
       client.terminate();
@@ -389,6 +420,9 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
     expect(rows[1]).toMatchObject({ sequence: 2, offset_ticks: '600000', text: 'Тя е 5%.' });
     expect((await sessionRequest(url, `/${id}/stop`)).status).toBe(204);
     expect((await sessionRequest(url, `/${id}/stop`)).status).toBe(204);
+    expect(await (await sessionResults(url, id)).json()).toEqual({
+      hasPendingWork: false, pendingExtractions: 0, failedExtractions: 0, disabledSegments: 2, claims: [],
+    });
     await expect(once(stream(url, id), 'open')).rejects.toThrow('404');
     await app?.close();
     app = undefined;
@@ -519,11 +553,14 @@ describe.skipIf(!serverUrl)('live transcript persistence against PostgreSQL', ()
 
   test('rejects invalid IDs, unknown sessions and sessions owned by another token', async () => {
     const { url, id } = await begin();
+    expect((await sessionResults(url, 'bad')).status).toBe(400);
+    expect((await sessionResults(url, randomUUID())).status).toBe(404);
     await expect(once(stream(url, 'bad'), 'open')).rejects.toThrow('400');
     await expect(once(stream(url, randomUUID()), 'open')).rejects.toThrow('404');
     const other = randomBytes(16).toString('hex');
     vi.stubEnv('AUDIO_STREAM_TOKEN', other);
     await expect(once(stream(url, id, other), 'open')).rejects.toThrow('404');
+    expect((await sessionResults(url, id, other)).status).toBe(404);
     expect((await sessionRequest(url, `/${id}/stop`, other)).status).toBe(404);
     expect(speech.write).not.toHaveBeenCalled();
   });
