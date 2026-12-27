@@ -51,11 +51,12 @@ function normalizeYear(text: string) {
 const countryPattern = /(?:^| )(?:в|на) българия\.?(?= |$)/u;
 
 // Only the immediately preceding topic or direct question can supply missing details.
+const topicStart = /^(?:(?:говорим|говоря|става дума|да поговорим|а) )?за /u;
 function topicPrefix(context: string, definition: Indicator, answer: string) {
   const topic = context.toLowerCase().replace(/\s+/gu, ' ').replace(/[?!]$/u, '').replace(/\.$/u, '');
   const question = /^какв[ао] (?:беше|е) (безработицата|населението) (.+)$/u.exec(topic);
   if (question && (!context.endsWith('?') || !definition.subject.test(question[1]))) return null;
-  const focus = question ? question[2] : topic.replace(/^(?:(?:говорим|говоря|става дума|да поговорим|а) )?за /u, '');
+  const focus = question ? question[2] : topic.replace(topicStart, '');
   const scope = focus.replace(/^българия(?= |$)/u, 'в българия').replace(/^(?=\d{4}(?: |$))/u, 'през ');
   // A topic may supply scope, never a claimed value, predicate, subgroup or negation.
   if (normalizeYear(scope).replace(periods[definition.period], '').replace(countryPattern, '').trim()) return null;
@@ -87,11 +88,20 @@ const parseValue = {
 
 // Azure split numeric years sometimes cause a null model proposal. Require
 // complete, explicit scope in the quote itself before recovering a statistic.
-export function recoverSplitYear(quote: string): Statistic | null {
+export function recoverSplitYear(quote: string, before: string): Statistic | null {
   if (!splitYear.test(quote.toLowerCase())) return null;
+  // A country can be explicit even when the previous topic limits the population.
+  const topic = before.trim().toLowerCase().split(/(?<=[.!?])\s+/u).at(-1) ?? '';
   for (const definition of indicators) {
     const direct = parseStatement(definition, quote);
-    if (direct?.normalizedYear && direct.country && !direct.uncertainWording) return direct;
+    if (!direct?.normalizedYear || !direct.country || direct.uncertainWording) continue;
+    if (topicStart.test(topic)) {
+      const scope = topic.replace(topicStart, '').replace(definition.subject, '').trim();
+      if (scope && topicPrefix(scope, definition, quote) === null) return null;
+    }
+    const qualified = definition.subject.test(topic) && /(?:^| )(?:сред|при|младежка(?:та)?) /u.test(topic);
+    if (qualified || /^(?:а )?(?:сред|при) /u.test(topic)) return null;
+    return direct;
   }
   return null;
 }

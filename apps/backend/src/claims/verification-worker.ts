@@ -31,7 +31,7 @@ export async function startVerificationWorker(db: Kysely<Database>, boss: PgBoss
           .where('claim_verifications.status', '=', 'failed')).execute();
     } catch {
       Logger.error(`Verification failed for claim ${id}`, 'ClaimVerification');
-      if (!signal.aborted && retryCount >= retryLimit) {
+      if (retryCount >= retryLimit) {
         await db.insertInto('claim_verifications').values({
           claim_id: id, status: 'failed', verdict: null, reason: 'verification_failed',
           evidence: null, checked_at: sql`now()`,

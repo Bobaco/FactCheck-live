@@ -12,6 +12,7 @@ SELECT c.quote AS "Твърдение",
          WHEN t.id IS NULL THEN 'Няма записан текст'
          WHEN NOT t.extraction_enabled THEN 'Извличането е изключено'
          WHEN t.extracted_at IS NULL AND j.state = 'failed' THEN 'Извличането се провали'
+         WHEN t.extracted_at IS NULL AND j.id IS NULL THEN 'Липсва задача за извличане'
          WHEN t.extracted_at IS NULL THEN 'Извличане на твърдения…'
          WHEN c.id IS NULL THEN 'Няма извлечени твърдения'
          WHEN v.status = 'failed' THEN 'Техническа грешка при проверката'

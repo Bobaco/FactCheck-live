@@ -300,3 +300,23 @@ test.each([
     expect(result.statistic).toBeNull();
   }
 });
+
+test.each([
+  ['Говорим за безработицата сред младежите.', false],
+  ['Каква беше безработицата при жените?', false],
+  ['Говорим за младежката безработица.', false],
+  ['Говорим за жените.', false],
+  ['Говорим за безработицата в България.', true],
+  ['Говорим за безработицата.', true],
+  ['Вчера бях при президента.', true],
+  ['Говорим за безработицата сред младежите. А сега за цялата страна.', true],
+  ['Лично аз смятам, че правителството можеше да се справи по-добре.', true],
+])('respects the immediate subgroup topic when recovering a year (%s)', (before, national) => {
+  const quote = 'През 2020 и 3 година безработицата в България беше 15%.';
+  const [result] = validateClaims([{ id: 'a', text: before }, { id: 'b', text: quote }], {
+    claims: [{ ...claim, quote }],
+  });
+  expect(result.quote).toBe(quote);
+  if (national) expect(result.statistic).toMatchObject({ year: 2023, value: 15 });
+  else expect(result.statistic).toBeNull();
+});

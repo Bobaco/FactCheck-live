@@ -138,7 +138,7 @@ export function validateClaims(segments: Segment[], output: unknown,
 }
 
 function groundedStatistic(proposal: unknown, quote: string, before: string) {
-  if (proposal === null) return recoverSplitYear(quote);
+  if (proposal === null) return recoverSplitYear(quote, before);
   if (!proposal || typeof proposal !== 'object' || Object.keys(proposal).length !== 6 ||
       !('indicator' in proposal) || !('country' in proposal) || !('year' in proposal) ||
       !('value' in proposal) || !('unit' in proposal) || !('approximate' in proposal) ||

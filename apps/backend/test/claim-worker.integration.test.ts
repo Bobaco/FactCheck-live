@@ -387,6 +387,34 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     expect(await queue.findJobs(VERIFICATION_QUEUE, { id: result.rows[0].id })).toHaveLength(1);
   }, 25_000);
 
+  test('records an expired final verification attempt as a failure', async () => {
+    const quote = 'През 2019 г. безработицата в България беше 15%.';
+    const extract: ExtractClaims = async () => ({
+      claims: [{ route: 'statistics', quote, statistic: proposedRate(15, 2019) }],
+    });
+    const stalled = vi.fn<typeof fetch>((_, init) => new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }));
+    await restart(extract, stalled);
+    const stream = await open();
+    await expect.poll(() => queue.getQueue(VERIFICATION_QUEUE), wait).toBeTruthy();
+    const defaults = await queue.getQueue(VERIFICATION_QUEUE);
+    if (!defaults) throw new Error('Missing verification queue');
+    const { retryLimit, expireInSeconds } = defaults;
+    try {
+      await queue.updateQueue(VERIFICATION_QUEUE, { retryLimit: 0, expireInSeconds: 1 });
+      const id = await append(stream, quote);
+      await store.stop(owner, stream.sessionId);
+      await expect.poll(() => results(id), wait).toMatchObject([{
+        status: 'failed', verdict: null, reason: 'verification_failed', evidence: null,
+      }]);
+      expect(stalled).toHaveBeenCalledTimes(1);
+      expect(stalled.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    } finally {
+      await queue.updateQueue(VERIFICATION_QUEUE, { retryLimit, expireInSeconds });
+    }
+  }, 20_000);
+
   test('missing verification queue rolls back claims and completion, then retries after restart', async () => {
     const quote = 'През 2024 г. безработицата в България беше 15%.';
     const extract: ExtractClaims = async context => ({
