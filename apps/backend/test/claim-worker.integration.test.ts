@@ -7,6 +7,7 @@ import type { ExtractClaims } from '../src/claims/extract-claims.js';
 import { retryExtraction } from '../src/claims/retry-extraction.js';
 import { SessionStore } from '../src/sessions/session-store.js';
 import type { Recording } from '../src/sessions/session-store.js';
+import { dataset, population, proposedPopulation, proposedRate, unemployment } from './eurostat-fixture.js';
 
 const serverUrl = process.env.TEST_DATABASE_URL;
 
@@ -46,9 +47,9 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     }
   }, 20_000);
 
-  async function restart(extract?: ExtractClaims) {
+  async function restart(extract?: ExtractClaims, request: typeof fetch = async () => Response.json(dataset())) {
     await store?.onModuleDestroy();
-    store = new SessionStore(connectionString, extract);
+    store = new SessionStore(connectionString, extract, request);
     store.onModuleInit();
   }
 
@@ -67,6 +68,13 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
 
   async function state(id: string) {
     return (await queue.findJobs(EXTRACTION_QUEUE, { id }))[0]?.state;
+  }
+
+  async function results(segmentId: string) {
+    const { rows } = await db.query(`
+      select v.* from claims c join claim_verifications v on v.claim_id = c.id
+      where c.segment_id = $1 order by c.start_offset`, [segmentId]);
+    return rows;
   }
 
   test('excludes old recordings and gaps, then extracts split claims after Stop exactly once', async () => {
@@ -100,6 +108,9 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     const claimId = result.rows[0].id;
     const jobs = await queue.findJobs(VERIFICATION_QUEUE, { id: claimId });
     expect(jobs.map(j => j.data)).toEqual([{ claimId }]);
+    await expect.poll(() => results(endId), wait).toMatchObject([{
+      verdict: 'INSUFFICIENT_EVIDENCE', reason: 'no_exact_statistic', evidence: null,
+    }]);
 
     await queue.deleteJob(EXTRACTION_QUEUE, endId);
     await queue.send(EXTRACTION_QUEUE, { segmentId: endId }, { id: endId });
@@ -116,7 +127,7 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     await restart(async context => {
       inputs.push(context);
       return { claims: context.at(-1) === last
-        ? [{ quote, route: 'statistics', statistic: 'unemployment_rate' }] : [] };
+        ? [{ quote, route: 'statistics', statistic: proposedRate(4.2) }] : [] };
     });
     const stream = await open();
     await append(stream, 'Начало.');
@@ -138,14 +149,16 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
 
   test('keeps separate statistics and jobs when the speaker changes topics', async () => {
     const claims = [
-      { quote: 'През 2024 г. безработицата в България беше 4,2%.', statistic: 'unemployment_rate' },
-      { quote: 'Към 1 януари 2023 г. населението на България е 6 500 000 души.', statistic: 'population' },
+      { quote: 'През 2024 г. безработицата в България беше 4,2%.', statistic: proposedRate(4.2) },
+      { quote: 'Към 1 януари 2023 г. населението на България е 6 500 000 души.', statistic: proposedPopulation(6500000, 2023) },
       { quote: 'Инфлацията в България е 3%.', statistic: null },
     ];
     const extract = vi.fn<ExtractClaims>(async () => ({
       claims: claims.map(claim => ({ ...claim, route: 'statistics' })),
     }));
-    await restart(extract);
+    const request = vi.fn<typeof fetch>(async url => Response.json(String(url).includes('demo_pjan')
+      ? dataset({ ...population, year: 2023 }) : dataset()));
+    await restart(extract, request);
     const stream = await open();
     const id = await append(stream, claims.map(c => c.quote).join(' '));
     await expect.poll(() => state(id), wait).toBe('completed');
@@ -163,7 +176,144 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
       const jobs = await queue.findJobs(VERIFICATION_QUEUE, { id: row.id });
       expect(jobs.map(job => job.data)).toEqual([{ claimId: row.id }]);
     }
+    await expect.poll(() => results(id), wait).toMatchObject([
+      { verdict: 'REFUTED', evidence: { value: 4.5, dataset: 'une_rt_a' } },
+      { verdict: 'SUPPORTED', evidence: { value: 6500000, dataset: 'demo_pjan' } },
+      { verdict: 'INSUFFICIENT_EVIDENCE', evidence: null },
+    ]);
   }, 20_000);
+
+  test('keeps a noisy two-part quote and shows a reference without guessing the country', async () => {
+    const first = 'През 2020 и четвърта безработицата.';
+    const last = 'На се равнява на около 8.9%.';
+    const quote = first + ' ' + last;
+    const request = vi.fn<typeof fetch>(async () => Response.json(dataset()));
+    await restart(async context => ({ claims: context.length === 2
+      ? [{ quote, route: 'statistics', statistic: { ...proposedRate(8.9, 2024, true), country: null } }] : [] }), request);
+    const recording = await open();
+    await append(recording, first);
+    const id = await append(recording, last, 20);
+    await expect.poll(() => results(id), wait).toMatchObject([{
+      verdict: 'INSUFFICIENT_EVIDENCE', reason: 'missing_country',
+      evidence: { value: 4.5, dimensions: { geo: 'BG', time: '2024' } },
+    }]);
+    const { rows } = await db.query('select quote, statistic from claims where segment_id = $1', [id]);
+    expect(rows).toMatchObject([{ quote, statistic: {
+      year: 2024, normalizedYear: true, approximate: true, country: null, value: 8.9,
+    } }]);
+  }, 20_000);
+
+  test('grounds a short answer in the preceding question but never across a reconnect', async () => {
+    const topic = 'Каква беше безработицата в България през 2020 и трета година?';
+    const quote = 'Около 4%.';
+    const request = vi.fn<typeof fetch>(async () => Response.json({
+      ...dataset({ ...unemployment, year: 2023 }), value: { 0: 4.2 },
+    }));
+    await restart(async context => ({ claims: context.at(-1) === quote
+      ? [{ quote, route: 'statistics', statistic: proposedRate(4, 2023, true) }] : [] }), request);
+    const recording = await open();
+    await append(recording, topic);
+    const answer = await append(recording, quote, 20);
+    const afterGap = await append(await open(recording.sessionId), quote);
+    await expect.poll(() => results(answer), wait).toMatchObject([{
+      verdict: 'SUPPORTED', reason: 'approximate_match', evidence: { value: 4.2, dimensions: { time: '2023' } },
+    }]);
+    await expect.poll(() => results(afterGap), wait).toMatchObject([{
+      verdict: 'INSUFFICIENT_EVIDENCE', evidence: null,
+    }]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(String(request.mock.calls[0][0])).toBe(
+      'https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/une_rt_a?' +
+      'lang=en&freq=A&unit=PC_ACT&sex=T&age=Y15-74&geo=BG&time=2023',
+    );
+  }, 20_000);
+
+  test('keeps the published rate and distinguishes 4% from 4,0% on a shared lookup', async () => {
+    const claims = ['4%', '4,0%'].map(rate => ({
+      quote: `През 2018 г. безработицата в България беше ${rate}.`, route: 'statistics', statistic: proposedRate(4, 2018),
+    }));
+    const request = vi.fn<typeof fetch>(async () => Response.json({
+      ...dataset({ ...unemployment, year: 2018 }), value: { 0: 4.2 },
+    }));
+    await restart(async () => ({ claims }), request);
+    const id = await append(await open(), claims.map(c => c.quote).join(' '));
+    await expect.poll(() => results(id), wait).toMatchObject([
+      { verdict: 'SUPPORTED', reason: 'rounded_match', evidence: { value: 4.2 } },
+      { verdict: 'REFUTED', reason: 'different_value', evidence: { value: 4.2 } },
+    ]);
+    expect(request).toHaveBeenCalledTimes(1);
+  }, 20_000);
+
+  test('a later check finishes during recording while an earlier lookup waits past Stop', async () => {
+    const series = { ...unemployment, year: 2020 };
+    const slow = 'През 2020 г. безработицата в България беше 4,5%.';
+    const fast = 'Към 1 януари 2024 г. населението на България е 6 500 001 души.';
+    let release: () => void = () => {};
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const request = vi.fn<typeof fetch>(async url => {
+      if (String(url).includes('demo_pjan')) return Response.json(dataset(population));
+      await blocked;
+      return Response.json(dataset(series));
+    });
+    await restart(async context => ({ claims: [{
+      quote: context.at(-1), route: 'statistics', statistic: context.length === 1 ? proposedRate(4.5, 2020) : proposedPopulation(6500001),
+    }] }), request);
+    const stream = await open();
+    const first = await append(stream, slow);
+    try {
+      await expect.poll(() => request.mock.calls.length, wait).toBe(1);
+      const second = await append(stream, fast, 20);
+      await expect.poll(() => results(second), wait).toMatchObject([{ verdict: 'REFUTED' }]);
+      expect(await results(first)).toEqual([]);
+      expect(await store.stop(owner, stream.sessionId)).toBe(true);
+    } finally {
+      release();
+    }
+    await expect.poll(() => results(first), wait).toMatchObject([{
+      status: 'completed', verdict: 'SUPPORTED', reason: 'exact_match',
+      evidence: {
+        publisher: 'Eurostat', dataset: 'une_rt_a', value: 4.5, flags: null,
+        dimensions: { freq: 'A', unit: 'PC_ACT', age: 'Y15-74', sex: 'T', geo: 'BG', time: '2020' },
+        updated: '2025-03-01T09:00:00.000Z', retrievedAt: expect.any(String),
+      },
+    }]);
+  }, 30_000);
+
+  test('retries outages, recovers after restart and never rewrites completed evidence', async () => {
+    const quote = 'През 2021 г. безработицата в България беше 15%.';
+    const extract = vi.fn<ExtractClaims>(async () => ({
+      claims: [{ route: 'statistics', quote, statistic: proposedRate(15, 2021) }],
+    }));
+    const offline = vi.fn<typeof fetch>(async () => new Response('private provider details', { status: 503 }));
+    await restart(extract, offline);
+    const stream = await open();
+    const segment = await append(stream, quote);
+    await store.stop(owner, stream.sessionId);
+    await expect.poll(() => results(segment), { ...wait, timeout: 20_000 }).toMatchObject([{
+      status: 'failed', verdict: null, reason: 'verification_failed', evidence: null,
+    }]);
+    expect(offline).toHaveBeenCalledTimes(3);
+    const [{ claim_id: id }] = await results(segment);
+    const job = async () => (await queue.findJobs(VERIFICATION_QUEUE, { id }))[0];
+    await expect.poll(async () => (await job()).state, wait).toBe('failed');
+    expect(JSON.stringify((await job()).output)).not.toContain('private provider details');
+
+    await restart();
+    expect((await queue.retry(VERIFICATION_QUEUE, id)).affected).toBe(1);
+    const request = vi.fn<typeof fetch>(async () => Response.json(dataset({ ...unemployment, year: 2021 })));
+    await restart(extract, request);
+    await expect.poll(async () => (await job()).state, wait).toBe('completed');
+    const saved = await results(segment);
+    expect(saved).toMatchObject([{ status: 'completed', verdict: 'REFUTED', evidence: { value: 4.5 } }]);
+
+    await db.query('update eurostat_cache set value = 15, updated_at = now() where url = $1', [saved[0].evidence.url]);
+    await queue.deleteJob(VERIFICATION_QUEUE, id);
+    await queue.send(VERIFICATION_QUEUE, { claimId: id }, { id });
+    await expect.poll(async () => (await job()).state, wait).toBe('completed');
+    expect(await results(segment)).toEqual(saved);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(extract).toHaveBeenCalledTimes(1);
+  }, 40_000);
 
   test('records and queues finals despite worker startup failure, then drains on restart', async () => {
     await db.query(`
@@ -195,6 +345,20 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     expect((await db.query('select quote from claims where segment_id = $1', [id])).rows).toEqual([{ quote }]);
   }, 20_000);
 
+  test('keeps malformed output retriable manually without repeating the provider call', async () => {
+    const extract = vi.fn<ExtractClaims>(async () => ({ claims: [null] }));
+    await restart(extract);
+    const stream = await open();
+    const id = await append(stream, 'Инфлацията е 6%.');
+    await store.stop(owner, stream.sessionId);
+    await expect.poll(() => state(id), wait).toBe('failed');
+    expect(extract).toHaveBeenCalledTimes(1);
+    extract.mockResolvedValue({ claims: [] });
+    expect(await retryExtraction(queue, id)).toBe(true);
+    await expect.poll(() => state(id), wait).toBe('completed');
+    expect(extract).toHaveBeenCalledTimes(2);
+  }, 25_000);
+
   test.each(['failed', 'purged'])('manually retries a %s job and publishes just once', async status => {
     const quote = 'Инфлацията е 6%.';
     const unavailable = vi.fn<ExtractClaims>().mockRejectedValue(new Error('test outage'));
@@ -223,10 +387,38 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     expect(await queue.findJobs(VERIFICATION_QUEUE, { id: result.rows[0].id })).toHaveLength(1);
   }, 25_000);
 
+  test('records an expired final verification attempt as a failure', async () => {
+    const quote = 'През 2019 г. безработицата в България беше 15%.';
+    const extract: ExtractClaims = async () => ({
+      claims: [{ route: 'statistics', quote, statistic: proposedRate(15, 2019) }],
+    });
+    const stalled = vi.fn<typeof fetch>((_, init) => new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }));
+    await restart(extract, stalled);
+    const stream = await open();
+    await expect.poll(() => queue.getQueue(VERIFICATION_QUEUE), wait).toBeTruthy();
+    const defaults = await queue.getQueue(VERIFICATION_QUEUE);
+    if (!defaults) throw new Error('Missing verification queue');
+    const { retryLimit, expireInSeconds } = defaults;
+    try {
+      await queue.updateQueue(VERIFICATION_QUEUE, { retryLimit: 0, expireInSeconds: 1 });
+      const id = await append(stream, quote);
+      await store.stop(owner, stream.sessionId);
+      await expect.poll(() => results(id), wait).toMatchObject([{
+        status: 'failed', verdict: null, reason: 'verification_failed', evidence: null,
+      }]);
+      expect(stalled).toHaveBeenCalledTimes(1);
+      expect(stalled.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    } finally {
+      await queue.updateQueue(VERIFICATION_QUEUE, { retryLimit, expireInSeconds });
+    }
+  }, 20_000);
+
   test('missing verification queue rolls back claims and completion, then retries after restart', async () => {
     const quote = 'През 2024 г. безработицата в България беше 15%.';
     const extract: ExtractClaims = async context => ({
-      claims: context.at(-1) === quote ? [{ route: 'statistics', quote, statistic: 'unemployment_rate' }] : [],
+      claims: context.at(-1) === quote ? [{ route: 'statistics', quote, statistic: proposedRate(15) }] : [],
     });
     await restart(extract);
     const stream = await open();

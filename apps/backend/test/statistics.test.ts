@@ -15,10 +15,23 @@ test.each([
 });
 
 test.each([
-  'През 2, 20 и четвърта година безработицата в България беше 15%.',
-  'През 2020 и четвърта година безработицата в България беше 15%.',
+  ['2020 и четвърта', 2024],
+  ['2, 20 и трета година', 2023],
+  ['две хиляди двадесет и пета година', 2025],
+  ['2024-та година', 2024],
+] as const)('normalizes a single spoken year (%s) without altering the rate', (spoken, year) => {
+  const quote = `През ${spoken} безработицата в България се равнява на 8.9%.`;
+  expect(normalizeStatistic('unemployment_rate', quote)).toMatchObject({
+    year, value: 8.9, normalizedYear: true,
+  });
+});
+
+test.each([
+  'През 2020 и 2024 година безработицата в България беше 15%.',
+  'През 2021 и четвърта година безработицата в България беше 15%.',
+  'През 2, 20 и нещо година безработицата в България беше 15%.',
+  'През 2020 и четвърта година безработицата в България не се равнява на 15%.',
   'Безработицата в България миналата година беше 15%.',
-  'През 2024 г. безработицата беше 15%.',
   'През 2024 г. безработицата в Румъния беше 15%.',
   'През 2024 г. инфлацията в България беше 15%.',
   'През 2024 г. младежката безработица в България беше 15%.',
@@ -33,6 +46,12 @@ test.each([
   'През 2023 и 2024 г. безработицата в България беше 5% и 4%.',
 ])('does not turn unsupported speech into an exact national rate: %s', quote => {
   expect(normalizeStatistic('unemployment_rate', quote)).toBeNull();
+});
+
+test('never assigns Bulgaria to an unscoped claim', () => {
+  const quote = 'През 2024 г. безработицата беше 15%.';
+  expect(normalizeStatistic('unemployment_rate', quote)).toMatchObject({ country: null, value: 15 });
+  expect(normalizeStatistic('unemployment_rate', quote, 'Говорим за Румъния.')).toBeNull();
 });
 
 test.each([
@@ -59,3 +78,27 @@ test.each([
 ])('rejects a mismatched population, date or unit: %s', quote => {
   expect(normalizeStatistic('population', quote)).toBeNull();
 });
+
+test.each([
+  '4,2 процента е безработицата в България през 2024 г.',
+  'В България безработицата през 2024 година се равняваше на 4.2%.',
+  'Според Евростат, 4,2% беше безработицата в България през 2024 г.',
+])('accepts different word orders without changing the amount: %s', quote => {
+  expect(normalizeStatistic('unemployment_rate', quote)).toEqual({
+    indicator: 'unemployment_rate', year: 2024, value: 4.2, country: 'BG', period: 'annual', unit: 'percent',
+  });
+});
+
+test.each([
+  ['6,4 милиона', 6400000],
+  ['650 хиляди', 650000],
+  ['6.405 милиона', 6405000],
+])('validates scaled counts on January 1 (%s)', (amount, value) => {
+  expect(normalizeStatistic('population', `На 01-01-2024 населението на България беше ${amount} души.`))
+    .toMatchObject({ year: 2024, country: 'BG', value });
+});
+
+test.each(['2020 и 3', '2020 и 12 година', '2020 и 2023 година', '2021 и 3 година', '2020 и 3 години'])(
+  'does not combine an ambiguous pair of numbers (%s)', date => {
+    expect(normalizeStatistic('unemployment_rate', `През ${date} безработицата в България беше 15%.`)).toBeNull();
+  });

@@ -2,7 +2,7 @@ import { indicators } from '../claims/statistics.js';
 import type { Statistic } from '../claims/statistics.js';
 
 // Only the requested series and year matter for evidence. Never send the claim.
-export type EurostatLookup = Omit<Statistic, 'value'>;
+export type EurostatLookup = Pick<Statistic, 'indicator' | 'period' | 'year' | 'unit'> & { country: 'BG' };
 
 export function eurostatQuery(lookup: EurostatLookup) {
   const definition = indicators.find(entry => entry.indicator === lookup.indicator);

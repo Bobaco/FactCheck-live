@@ -7,6 +7,14 @@ export const population: EurostatLookup = {
   indicator: 'population', period: 'january_1', unit: 'persons', country: 'BG', year: 2024,
 };
 
+export function proposedRate(value: number, year = 2024, approximate = false) {
+  return { indicator: 'unemployment_rate', country: 'BG', year, value, unit: 'percent', approximate };
+}
+
+export function proposedPopulation(value: number, year = 2024) {
+  return { indicator: 'population', country: 'BG', year, value, unit: 'persons', approximate: false };
+}
+
 // Synthetic single-cell JSON-stat response. Axis order varies by series.
 export function dataset(series = unemployment) {
   const people = series.indicator === 'population';
