@@ -174,7 +174,7 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
         'v.status', 'v.verdict', 'v.reason', 'v.evidence',
         sql<number | null>`abs((c.statistic->>'value')::numeric - (v.evidence->>'value')::numeric)::float8`.as('difference'),
         sql<boolean>`case
-          when c.id is not null and v.status is null then exists (
+          when c.id is not null and v.status is distinct from 'completed' then exists (
             select 1 from pgboss.job where name = ${VERIFICATION_QUEUE} and id = c.id
               and state in ('created', 'retry', 'active'))
           when t.extraction_enabled and t.extracted_at is null then exists (
@@ -197,10 +197,10 @@ export class SessionStore implements OnModuleInit, OnModuleDestroy {
       }
       const { id, quote, statistic, evidence, verdict, difference } = row;
       if (!id || quote === null) continue;
-      const status = row.status ?? (row.pending ? 'pending' : 'failed');
+      const status = row.pending ? 'pending' : row.status ?? 'failed';
       claims.push({
         id, quote, status, verdict, difference,
-        reason: status === 'failed' ? 'verification_failed' : row.reason,
+        reason: row.pending ? null : row.reason ?? 'verification_failed',
         statistic: statistic && {
           indicator: statistic.indicator, period: statistic.period, year: statistic.year,
           country: statistic.country, value: statistic.value, unit: statistic.unit,

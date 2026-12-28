@@ -324,20 +324,27 @@ describe.skipIf(!serverUrl)('queued claim extraction', () => {
     await expect.poll(() => results(segment), { ...wait, timeout: 20_000 }).toMatchObject([{
       status: 'failed', verdict: null, reason: 'verification_failed', evidence: null,
     }]);
-    expect(await store.results(owner, stream.sessionId)).toMatchObject({
-      hasPendingWork: false, claims: [{ status: 'failed', verdict: null, reason: 'verification_failed' }],
-    });
     expect(offline).toHaveBeenCalledTimes(3);
     const [{ claim_id: id }] = await results(segment);
     const job = async () => (await queue.findJobs(VERIFICATION_QUEUE, { id }))[0];
     await expect.poll(async () => (await job()).state, wait).toBe('failed');
+    expect(await store.results(owner, stream.sessionId)).toMatchObject({
+      hasPendingWork: false, claims: [{ status: 'failed', verdict: null, reason: 'verification_failed' }],
+    });
     expect(JSON.stringify((await job()).output)).not.toContain('private provider details');
 
     await restart();
     expect((await queue.retry(VERIFICATION_QUEUE, id)).affected).toBe(1);
+    // No consumer is running yet, so the retry cannot finish before this read.
+    expect(await store.results(owner, stream.sessionId)).toMatchObject({
+      hasPendingWork: true, claims: [{ id, status: 'pending', verdict: null, reason: null, evidence: null }],
+    });
     const request = vi.fn<typeof fetch>(async () => Response.json(dataset({ ...unemployment, year: 2021 })));
     await restart(extract, request);
     await expect.poll(async () => (await job()).state, wait).toBe('completed');
+    expect(await store.results(owner, stream.sessionId)).toMatchObject({
+      hasPendingWork: false, claims: [{ id, status: 'completed', verdict: 'REFUTED', reason: 'different_value' }],
+    });
     const saved = await results(segment);
     expect(saved).toMatchObject([{ status: 'completed', verdict: 'REFUTED', evidence: { value: 4.5 } }]);
 
