@@ -102,7 +102,10 @@ final class MicrophoneCapture {
     func stop() {
         startTask?.cancel()
         startTask = nil
-        uploadTask?.cancel()
+        if let uploadTask {
+            results?.finalizingUpload = uploadTask
+            uploadTask.cancel()
+        }
         clearUpload()
         stopEngine()
     }

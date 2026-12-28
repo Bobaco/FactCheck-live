@@ -39,7 +39,7 @@ struct ResultSnapshot: Decodable, Sendable {
                 return .insufficient
             }
             guard statistic.country == evidence.country,
-                  evidence.flags == nil || evidence.flags == "b" else { return .reference }
+                  evidence.observationFlags == nil || evidence.observationFlags == "b" else { return .reference }
             switch (verdict, reason) {
             case (.supported, "rounded_match"): return .rounded
             case (.supported, "approximate_match"): return .close
@@ -74,7 +74,8 @@ struct ResultSnapshot: Decodable, Sendable {
         let url: String
         let country: String
         let value: Double?
-        let flags: String?
+        private let flags: String?
+        var observationFlags: String? { flags == "" ? nil : flags }
 
         var source: URL? {
             guard publisher == "Eurostat", country == "BG",
@@ -95,6 +96,7 @@ final class LiveResults {
     private(set) var snapshot: ResultSnapshot?
     private(set) var refreshFailed = false
     private(set) var finished = false
+    @ObservationIgnored var finalizingUpload: Task<Void, Never>?
 
     init?(_ client: AudioStreamClient) {
         guard let id = client.sessionID, var request = try? client.sessionRequest(),
@@ -111,6 +113,8 @@ final class LiveResults {
     func poll(recording: Bool, interval: Duration = .seconds(2),
               fetch: (URLRequest) async throws -> (Data, URLResponse) = { try await session.data(for: $0) }) async {
         guard !finished else { return }
+        // A cancelled upload still awaits the bounded Stop POST before returning.
+        if !recording { await finalizingUpload?.value }
         var failures = 0
         while !Task.isCancelled {
             do {

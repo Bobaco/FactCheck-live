@@ -25,7 +25,7 @@ struct LiveResultsSection: View {
                     if snapshot.pendingExtractions > 0 {
                         ProgressView("Извличане на твърдения…")
                     } else if snapshot.claims.isEmpty && snapshot.disabledSegments == 0 && snapshot.failedExtractions == 0 {
-                        Text(recording ? "Очаквам твърдения за проверка…" : "Не са открити твърдения за проверка.")
+                        Text(!results.finished ? "Очаквам твърдения за проверка…" : "Не са открити твърдения за проверка.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -107,7 +107,7 @@ private struct ClaimCard: View {
                     LabeledContent("Разлика", value: number(difference, rate: rate, difference: true))
                 }
             }
-            if let flags = evidence.flags {
+            if let flags = evidence.observationFlags {
                 if flags.contains("b") {
                     Text("Прекъсване на статистическия ред. Данните за различни години може да не са съпоставими.")
                         .font(.footnote)

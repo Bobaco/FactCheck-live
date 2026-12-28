@@ -153,7 +153,7 @@ private func checkResults(_ client: AudioStreamClient, id: UUID, token: String) 
     precondition(results.finished && reads == 2 && results.snapshot?.claims.count == 1)
     guard let claim = results.snapshot?.claims.first else { preconditionFailure("Missing result") }
     precondition(claim.id == claimID && claim.outcome == .rounded && claim.difference == 0.2)
-    precondition(claim.evidence?.flags == "b" && claim.evidence?.source?.absoluteString == source)
+    precondition(claim.evidence?.observationFlags == "b" && claim.evidence?.source?.absoluteString == source)
     precondition(claim.statistic?.value == 4 && claim.evidence?.value == 4.2)
 
     func decoded(_ json: String) throws -> ResultSnapshot.Claim {
@@ -169,10 +169,29 @@ private func checkResults(_ client: AudioStreamClient, id: UUID, token: String) 
     let reference = try decoded(final.replacingOccurrences(of: "rounded_match", with: "missing_country")
         .replacingOccurrences(of: "SUPPORTED", with: "INSUFFICIENT_EVIDENCE"))
     precondition(reference.outcome == .reference)
+    let empty = try decoded(final.replacingOccurrences(of: #""flags":"b""#, with: #""flags":"""#)
+        .replacingOccurrences(of: "rounded_match", with: "exact_match")
+        .replacingOccurrences(of: "4.2", with: "4"))
+    precondition(empty.outcome == .supported && empty.evidence?.observationFlags == nil)
     let combined = try decoded(final.replacingOccurrences(of: #""flags":"b""#, with: #""flags":"bp""#))
     precondition(combined.outcome == .reference)
     let failed = try decoded(waiting.replacingOccurrences(of: #""status":"pending""#, with: #""status":"failed""#))
     precondition(failed.outcome == .failed)
+
+    guard let interrupted = LiveResults(client) else { preconditionFailure() }
+    var stopCompleted = false
+    let upload = Task { @MainActor in
+        await Task.yield()
+        precondition(Task.isCancelled)
+        stopCompleted = true
+    }
+    interrupted.finalizingUpload = upload
+    upload.cancel()
+    await interrupted.poll(recording: false, interval: .zero) { _ in
+        precondition(stopCompleted, "Reading too early can miss a final transcript")
+        return (Data(final.utf8), ok)
+    }
+    precondition(interrupted.finished && interrupted.snapshot?.claims.first?.id == claimID)
 
     guard let live = LiveResults(client) else { preconditionFailure() }
     let recording = Task {
