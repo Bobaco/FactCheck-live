@@ -21,6 +21,8 @@ struct ClientChecks {
         precondition(stop.httpMethod == "POST")
         let transient = try recording.prepared(with: Data(#"{"id":null}"#.utf8))
         precondition(transient.sessionID == nil)
+        precondition(LiveResults(transient) == nil)
+        try await checkResults(prepared, id: id, token: token)
         let attempts = StopAttempts()
         let finalizer = SessionFinalizer { request in
             precondition(!Task.isCancelled && request.url == stop.url)
@@ -116,4 +118,82 @@ private actor StopAttempts {
         count += 1
         if count == 1 { throw URLError(.timedOut) }
     }
+}
+
+@MainActor
+private func checkResults(_ client: AudioStreamClient, id: UUID, token: String) async throws {
+    guard let results = LiveResults(client) else { preconditionFailure("Missing stored session") }
+    let endpoint = URL(string: "http://mac.local:3000/v1/sessions/\(id)/results")!
+    let ok = HTTPURLResponse(url: endpoint, statusCode: 200, httpVersion: nil, headerFields: nil)!
+    let claimID = UUID()
+    let source = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/une_rt_a?geo=BG"
+    let final = """
+    {"hasPendingWork":false,"pendingExtractions":0,"failedExtractions":0,"disabledSegments":0,
+     "claims":[{"id":"\(claimID)","quote":"Безработицата беше 4%.","status":"completed",
+     "verdict":"SUPPORTED","reason":"rounded_match","difference":0.2,
+     "statistic":{"indicator":"unemployment_rate","unit":"percent","country":"BG","year":2024,
+     "period":"annual","value":4,"normalizedYear":false,"approximate":false},
+     "evidence":{"publisher":"Eurostat","country":"BG","url":"\(source)","value":4.2,"flags":"b"}}]}
+    """
+    let waiting = """
+    {"hasPendingWork":true,"pendingExtractions":0,"failedExtractions":0,"disabledSegments":0,
+     "claims":[{"id":"\(claimID)","quote":"Безработицата беше 4%.","status":"pending",
+     "verdict":null,"reason":null,"difference":null,"statistic":null,"evidence":null}]}
+    """
+    var reads = 0
+    await results.poll(recording: false, interval: .zero) { request in
+        precondition(request.url == endpoint && request.httpMethod == "GET" && request.httpBody == nil)
+        precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(token)")
+        reads += 1
+        precondition(reads <= 2)
+        if reads == 1 { return (Data(waiting.utf8), ok) }
+        precondition(results.snapshot?.claims.first?.outcome == .pending)
+        return (Data(final.utf8), ok)
+    }
+    precondition(results.finished && reads == 2 && results.snapshot?.claims.count == 1)
+    guard let claim = results.snapshot?.claims.first else { preconditionFailure("Missing result") }
+    precondition(claim.id == claimID && claim.outcome == .rounded && claim.difference == 0.2)
+    precondition(claim.evidence?.flags == "b" && claim.evidence?.source?.absoluteString == source)
+    precondition(claim.statistic?.value == 4 && claim.evidence?.value == 4.2)
+
+    func decoded(_ json: String) throws -> ResultSnapshot.Claim {
+        try JSONDecoder().decode(ResultSnapshot.self, from: Data(json.utf8)).claims[0]
+    }
+    let unsafe = try decoded(final.replacingOccurrences(of: source, with: "https://ec.europa.eu.example.com/"))
+    precondition(unsafe.evidence?.source == nil && unsafe.outcome == .insufficient)
+    let mismatch = try decoded(final.replacingOccurrences(of: "unemployment_rate", with: "population"))
+    precondition(mismatch.outcome == .insufficient)
+    let refuted = try decoded(final.replacingOccurrences(of: "rounded_match", with: "different_value")
+        .replacingOccurrences(of: "SUPPORTED", with: "REFUTED"))
+    precondition(refuted.outcome == .refuted)
+    let reference = try decoded(final.replacingOccurrences(of: "rounded_match", with: "missing_country")
+        .replacingOccurrences(of: "SUPPORTED", with: "INSUFFICIENT_EVIDENCE"))
+    precondition(reference.outcome == .reference)
+    let combined = try decoded(final.replacingOccurrences(of: #""flags":"b""#, with: #""flags":"bp""#))
+    precondition(combined.outcome == .reference)
+    let failed = try decoded(waiting.replacingOccurrences(of: #""status":"pending""#, with: #""status":"failed""#))
+    precondition(failed.outcome == .failed)
+
+    guard let live = LiveResults(client) else { preconditionFailure() }
+    let recording = Task {
+        var calls = 0
+        await live.poll(recording: true, interval: .zero) { _ in
+            calls += 1
+            if calls == 1 { return (Data(final.utf8), ok) }
+            withUnsafeCurrentTask { $0?.cancel() }
+            return (Data(waiting.utf8), ok)
+        }
+        precondition(calls == 2)
+    }
+    await recording.value
+    precondition(!live.finished && live.snapshot?.claims.first?.outcome == .rounded)
+    var errors = 0
+    await live.poll(recording: false, interval: .zero) { _ in
+        errors += 1
+        precondition(errors <= 3)
+        throw URLError(.timedOut)
+    }
+    precondition(live.refreshFailed && errors == 3 && live.snapshot?.claims.first?.id == claimID)
+    await live.poll(recording: false, interval: .zero) { _ in (Data(final.utf8), ok) }
+    precondition(live.finished && !live.refreshFailed)
 }

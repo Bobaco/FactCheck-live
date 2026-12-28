@@ -11,7 +11,7 @@ final class MicrophoneCapture {
     private(set) var message: String?
     private(set) var receivedBytes: Int?
     private(set) var transcript = LiveTranscript()
-    private(set) var savesTranscript = false
+    private(set) var results: LiveResults?
     private(set) var isFinishing = false
 
     private var startTask: Task<Void, Never>?
@@ -213,7 +213,7 @@ final class MicrophoneCapture {
         configurationObserver = (observationID, token)
         try engine.start()
         transcript = LiveTranscript()
-        savesTranscript = stream?.sessionID != nil
+        results = stream.flatMap(LiveResults.init)
         isRecording = true
 
         if let stream, let audio {
