@@ -11,6 +11,8 @@
 		FAC100000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000004 /* ContentView.swift */; };
 		FAC10000000000000000001D /* MicrophoneCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC10000000000000000001E /* MicrophoneCapture.swift */; };
 		FAC10000000000000000001F /* AudioStreamClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000020 /* AudioStreamClient.swift */; };
+		FAC100000000000000000021 /* LiveResults.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000022 /* LiveResults.swift */; };
+		FAC100000000000000000023 /* LiveResultsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAC100000000000000000024 /* LiveResultsSection.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -21,6 +23,8 @@
 		FAC10000000000000000001C /* Debug-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Debug-Info.plist"; sourceTree = "<group>"; };
 		FAC10000000000000000001E /* MicrophoneCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneCapture.swift; sourceTree = "<group>"; };
 		FAC100000000000000000020 /* AudioStreamClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioStreamClient.swift; sourceTree = "<group>"; };
+		FAC100000000000000000022 /* LiveResults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveResults.swift; sourceTree = "<group>"; };
+		FAC100000000000000000024 /* LiveResultsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveResultsSection.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -51,6 +55,8 @@
 				FAC100000000000000000004 /* ContentView.swift */,
 				FAC10000000000000000001E /* MicrophoneCapture.swift */,
 				FAC100000000000000000020 /* AudioStreamClient.swift */,
+				FAC100000000000000000022 /* LiveResults.swift */,
+				FAC100000000000000000024 /* LiveResultsSection.swift */,
 			);
 			path = FactCheckLive;
 			sourceTree = "<group>";
@@ -128,6 +134,8 @@
 				FAC100000000000000000002 /* ContentView.swift in Sources */,
 				FAC10000000000000000001D /* MicrophoneCapture.swift in Sources */,
 				FAC10000000000000000001F /* AudioStreamClient.swift in Sources */,
+				FAC100000000000000000021 /* LiveResults.swift in Sources */,
+				FAC100000000000000000023 /* LiveResultsSection.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -4,6 +4,19 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var microphone = MicrophoneCapture()
 #if DEBUG
+    @State private var retry = 0
+
+    private struct Poll: Equatable {
+        let sessionID: UUID?
+        let recording: Bool
+        let retry: Int
+    }
+
+    private var poll: Poll {
+        Poll(sessionID: scenePhase == .active ? microphone.results?.id : nil,
+             recording: microphone.isRecording || microphone.isFinishing, retry: retry)
+    }
+
     @State private var showingSettings = false
     private enum Connection { case idle, checking, connected, failed }
     @State private var connection = Connection.idle
@@ -14,6 +27,9 @@ struct ContentView: View {
             Form {
                 microphoneSection
 #if DEBUG
+                if let results = microphone.results {
+                    LiveResultsSection(results: results, recording: poll.recording) { retry += 1 }
+                }
                 let transcript = microphone.transcript
                 let listening = microphone.isRecording && (microphone.receivedBytes ?? 0) > 0
                 if listening || !transcript.isEmpty {
@@ -31,7 +47,7 @@ struct ContentView: View {
                     } header: {
                         Text("Разпознат текст")
                     } footer: {
-                        if microphone.savesTranscript {
+                        if microphone.results != nil {
                             Text("Mac запазва само потвърдения текст.")
                         } else {
                             Text("Текстът не се запазва. Виждаш го само тук.")
@@ -51,6 +67,12 @@ struct ContentView: View {
             .sheet(isPresented: $showingSettings) { debugSettings }
 #endif
         }
+#if DEBUG
+        .task(id: poll) {
+            guard scenePhase == .active, let results = microphone.results else { return }
+            await results.poll(recording: poll.recording)
+        }
+#endif
         .task {
             await microphone.monitorInterruptions()
         }
